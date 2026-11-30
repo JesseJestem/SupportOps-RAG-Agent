@@ -96,3 +96,32 @@
 
 ### Current Stage
 - Stage 0 — Setup & Architecture (In Progress).
+
+## 2026-11-30 — Asynchronous Python & FastAPI Concurrency
+
+### Completed
+- Implemented four isolated experimental endpoints: synchronous, blocking async, non-blocking async, and thread-offloaded.
+- Implemented a reusable AsyncClient benchmark with five concurrent requests per group, sequential endpoint groups, HTTP 200 assertions, 30-second client timeout, and perf_counter timing.
+- Used a targeted Ruff ASYNC251 suppression for the intentionally blocking example.
+- PR #5 merged into dev; reviewed commit d7bd3a533c497b159f25a1e4f292b380419559e6.
+- Reproduced benchmark with one Uvicorn worker: /sync 2.02 s, /async-blocking 10.01 s, /async-nonblocking 2.00 s, /async-thread 2.01 s; all 20 requests returned HTTP 200.
+- Reproduced all 28 existing tests: 28 passed in 0.13 s.
+- Code review: 9.9/10 (rounded); knowledge check: 4.5/5.
+
+### Learned
+- Concurrency vs parallelism, coroutines, tasks, event loop, sequential await and asyncio.gather.
+- Blocking vs non-blocking I/O, FastAPI thread pool, asyncio.to_thread, I/O-bound vs CPU/GPU-bound workloads.
+- Benchmark design, resource reuse and the distinction between individual latency and overall throughput.
+
+### Issues / Gaps
+- Clarify that concurrency is not restricted to one thread and that the event loop overlaps waiting rather than speeding up external I/O itself.
+- Practice explaining when to choose sync vs async endpoints and how to handle blocking libraries in English.
+- Benchmark review substituted httpx 0.28.1 for httpx2; source reproduction used Linux, Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5, Uvicorn 0.48.0 and pytest 9.0.2.
+- Exact local httpx2 benchmark output, final pytest, Ruff, mypy and pip check outputs remain unconfirmed. Clean-environment installation is pending.
+
+### Next Task
+- Confirm local benchmark and quality checks to close Task 0.6.
+- Task 0.7 — Stage 0 mock technical interview and clean-environment verification.
+
+### Current Stage
+- Stage 0 — Setup & Architecture (In Progress; Task 0.6 implementation reviewed, local verification pending).
