@@ -8,8 +8,8 @@ The goal is to build a reliable, testable, and maintainable assistant that answe
 
 > **Status:** In development  
 > **Current stage:** Stage 0 — Setup & Architecture  
-> **Latest completed task:** 0.5 — Dependency Injection  
-> **Next task:** 0.6 — Asynchronous Python
+> **Latest reviewed task:** 0.6 — Asynchronous Python (local verification pending)  
+> **Next task:** 0.7 — Final Technical Review
 
 ## Overview
 
@@ -37,6 +37,7 @@ The project uses fictional support scenarios and synthetic documentation. The in
 - Request-scoped ChatService creation through a FastAPI dependency provider and `Depends`.
 - Integration test with a replaceable service and cleanup of dependency overrides.
 - **28 automated test cases**, including service and schema unit tests.
+- Standalone FastAPI concurrency experiment and HTTP benchmark comparing synchronous, blocking asynchronous, non-blocking asynchronous, and thread-offloaded endpoints.
 - Ruff and mypy development tooling.
 
 The chat endpoint currently returns a fixed response. RAG, LLM integration, and agent tool calling are not yet implemented.
@@ -132,7 +133,32 @@ python -m pytest tests/test_chat_service.py -v
 
 The current suite covers 8 health/routing cases, 15 chat validation cases, 1 chat response contract case, 2 Pydantic unit tests, 1 ChatService unit test, and 1 dependency override integration test. FastAPI TestClient runs API tests without a separate Uvicorn server or external network requests.
 
-Task 0.5: `28 passed` in a review reproduction on Linux (Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5, httpx 0.28.1, pytest 9.0.2). The review used the source layout directly rather than a clean package installation. Final local linting, formatting, type checking, dependency checks, and clean-environment verification remain to be confirmed.
+Task 0.6 review: `28 passed` in 0.13 seconds in a behavior-equivalent source reproduction on Linux (Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5, httpx 0.28.1, pytest 9.0.2). The exact local httpx2 dependency environment, static checks, and clean-environment installation remain to be verified.
+
+### Concurrency Experiment
+
+The experiment is separate from the main application and requires no external APIs. From the repository root, start one Uvicorn worker:
+
+```bash
+python -m uvicorn experiments.async_demo:app --port 8001 --workers 1
+```
+
+In another terminal with the virtual environment activated:
+
+```bash
+python -m experiments.benchmark
+```
+
+The benchmark reuses one asynchronous HTTP client, sends five concurrent requests per endpoint, checks HTTP 200, and measures elapsed wall-clock time with `perf_counter()`. Endpoint groups run sequentially. Each endpoint simulates two seconds of waiting.
+
+| Endpoint | Execution model | Expected | Review measurement |
+|---|---|---:|---:|
+| `/sync` | Synchronous endpoint, worker thread pool | ~2 s | 2.02 s |
+| `/async-blocking` | Blocking sleep on event loop | ~10 s | 10.01 s |
+| `/async-nonblocking` | Non-blocking asyncio sleep | ~2 s | 2.00 s |
+| `/async-thread` | Blocking sleep offloaded to a worker thread | ~2 s | 2.01 s |
+
+All 20 requests returned HTTP 200 in the review reproduction on Linux with Python 3.13.5, FastAPI 0.128.2, Uvicorn 0.48.0 and httpx 0.28.1 substituted for httpx2. These are illustrative measurements, not production load-test results. Exact times depend on the environment. The intentionally blocking endpoint uses a targeted `# noqa: ASYNC251` suppression for demonstration only. The main application's synchronous endpoints remain unchanged. Local benchmark output with httpx2 is pending confirmation.
 
 ### Code Quality Checks
 
@@ -140,7 +166,7 @@ Task 0.5: `28 passed` in a review reproduction on Linux (Python 3.13.5, FastAPI 
 python -m pip check
 python -m ruff check .
 python -m ruff format --check .
-python -m mypy src tests
+python -m mypy src tests experiments
 python -m pytest -v
 ```
 
@@ -160,6 +186,10 @@ python -m ruff check . --fix
 
 ```text
 SupportOps-RAG-Agent/
+├── experiments/
+│   ├── __init__.py
+│   ├── async_demo.py
+│   └── benchmark.py
 ├── src/
 │   └── supportops/
 │       ├── __init__.py
@@ -185,7 +215,7 @@ SupportOps-RAG-Agent/
 └── pyproject.toml
 ```
 
-`main.py` creates the FastAPI application and registers routers. `api/` handles HTTP routing, `schemas.py` defines request and response contracts, and `services/` contains application logic. `api/dependencies.py` provides a new ChatService per request through FastAPI `Depends`. Tests can substitute the provider with a stub and remove the override afterward. The service remains independent of HTTP.
+`main.py` creates the FastAPI application and registers routers. `api/` handles HTTP routing, `schemas.py` defines request and response contracts, and `services/` contains application logic. `api/dependencies.py` provides a new ChatService per request through FastAPI `Depends`. Tests can substitute the provider with a stub and remove the override afterward. The service remains independent of HTTP. `experiments/` contains a separate educational ASGI application and its benchmark; it is not part of the main API.
 
 ## System Architecture
 
@@ -288,7 +318,7 @@ Invalid request data returns HTTP 422 using FastAPI's default validation error f
 - [x] 0.3 — REST & Pydantic: chat API contract, validation, and boundary tests.
 - [x] 0.4 — Application architecture: API routers and service layer (refactor merged; final local quality checks pending).
 - [x] 0.5 — Dependency injection and dependency overrides for testing (code reviewed; 28 tests passed in review environment).
-- [ ] 0.6 — Asynchronous Python and blocking vs non-blocking I/O.
+- [ ] 0.6 — Asynchronous Python and blocking vs non-blocking I/O (implementation merged in PR #5; review benchmark and regression tests passed; final local checks pending).
 - [ ] 0.7 — Final technical review and clean-environment verification.
 
 ### Stage 1 — Document Ingestion
@@ -374,6 +404,7 @@ The following metrics are planned; no RAG evaluation results are available yet.
 | `main` | Stable releases (intended) |
 | `dev` | Active development and integration |
 | `feature/*` | New functionality |
+| `experiment/*` | Isolated engineering experiments |
 | `fix/*` | Bug fixes |
 | `refactor/*` | Code restructuring |
 
@@ -385,6 +416,7 @@ feat(api): implement chat schemas and request validation
 test(api): add fixtures and parametrized endpoint tests
 refactor(api): separate routing and service logic
 refactor(api): introduce dependency injection and overrides
+feat(experiments): add FastAPI concurrency benchmark
 ```
 
 ## Project Goals
@@ -403,7 +435,8 @@ This project is intended to demonstrate end-to-end AI engineering skills: RAG fu
 
 - Chat responses are fixed; no LLM, embeddings, vector database, or RAG pipeline is connected.
 - No agent loop, tool execution, or ticket storage.
-- ChatService is constructed directly inside the endpoint; replaceable dependency providers are not yet implemented.
+- ChatService is injected through a replaceable provider, but its retrieval and LLM dependencies have not been implemented.
+- The concurrency experiment simulates I/O using sleep; it does not measure real RAG workloads or production scalability.
 - No authentication, authorization, or production security controls yet.
 - No production deployment, Docker, or CI/CD pipeline yet.
 - Dependency versions are not fully locked; clean-environment installation verification is pending.
