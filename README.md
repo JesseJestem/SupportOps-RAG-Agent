@@ -316,7 +316,7 @@ Invalid request data returns HTTP 422 using FastAPI's default validation error f
 - [x] API routers and service layer separation.
 - [x] Dependency injection and dependency overrides for testing.
 - [x] Standalone asynchronous execution and concurrency benchmark.
-- [ ] Clean-environment verification before the Stage 0 release.
+- [x] Clean-environment verification before the Stage 0 release.
 
 ### Stage 1 — Document Ingestion
 
