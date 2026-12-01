@@ -6,10 +6,8 @@ SupportOps RAG Agent is a Python and FastAPI portfolio project exploring how ret
 
 The goal is to build a reliable, testable, and maintainable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Status:** In development  
-> **Current stage:** Stage 0 — Setup & Architecture  
-> **Latest reviewed task:** 0.6 — Asynchronous Python (local verification pending)  
-> **Next task:** 0.7 — Final Technical Review
+> **Status:** Stage 0 implementation complete; Stage 1 planned  
+> **Next milestone:** Document Ingestion
 
 ## Overview
 
@@ -68,10 +66,10 @@ No API key or external database is required for the current implementation.
 
 ### Installation
 
-Clone the active development branch:
+Clone the repository (use the `dev` branch for active development):
 
 ```bash
-git clone --branch dev https://github.com/JesseJestem/SupportOps-RAG-Agent.git
+git clone https://github.com/JesseJestem/SupportOps-RAG-Agent.git
 cd SupportOps-RAG-Agent
 python -m venv .venv
 ```
@@ -133,7 +131,7 @@ python -m pytest tests/test_chat_service.py -v
 
 The current suite covers 8 health/routing cases, 15 chat validation cases, 1 chat response contract case, 2 Pydantic unit tests, 1 ChatService unit test, and 1 dependency override integration test. FastAPI TestClient runs API tests without a separate Uvicorn server or external network requests.
 
-Task 0.6 review: `28 passed` in 0.13 seconds in a behavior-equivalent source reproduction on Linux (Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5, httpx 0.28.1, pytest 9.0.2). The exact local httpx2 dependency environment, static checks, and clean-environment installation remain to be verified.
+The test suite contains 28 automated test cases. Run the commands below to verify the current checkout in your environment.
 
 ### Concurrency Experiment
 
@@ -158,7 +156,7 @@ The benchmark reuses one asynchronous HTTP client, sends five concurrent request
 | `/async-nonblocking` | Non-blocking asyncio sleep | ~2 s | 2.00 s |
 | `/async-thread` | Blocking sleep offloaded to a worker thread | ~2 s | 2.01 s |
 
-All 20 requests returned HTTP 200 in the review reproduction on Linux with Python 3.13.5, FastAPI 0.128.2, Uvicorn 0.48.0 and httpx 0.28.1 substituted for httpx2. These are illustrative measurements, not production load-test results. Exact times depend on the environment. The intentionally blocking endpoint uses a targeted `# noqa: ASYNC251` suppression for demonstration only. The main application's synchronous endpoints remain unchanged. Local benchmark output with httpx2 is pending confirmation.
+All 20 requests returned HTTP 200 in the review reproduction on Linux with Python 3.13.5, FastAPI 0.128.2, Uvicorn 0.48.0 and httpx 0.28.1 substituted for httpx2. These are illustrative measurements, not production load-test results. Exact times depend on the environment. The intentionally blocking endpoint uses a targeted `# noqa: ASYNC251` suppression for demonstration only. The main application's synchronous endpoints remain unchanged. 
 
 ### Code Quality Checks
 
@@ -310,16 +308,15 @@ Invalid request data returns HTTP 422 using FastAPI's default validation error f
 
 ## Development Roadmap
 
-### Stage 0 — Setup & Architecture (In Progress)
+### Stage 0 — Setup & Architecture (Implementation Complete)
 
-- [x] 0.0 — Initial technical assessment.
-- [x] 0.1 — Project bootstrap, health endpoint, dependency configuration, and initial checks.
-- [x] 0.2 — Testing fundamentals: fixtures, parametrization, positive and negative cases.
-- [x] 0.3 — REST & Pydantic: chat API contract, validation, and boundary tests.
-- [x] 0.4 — Application architecture: API routers and service layer (refactor merged; final local quality checks pending).
-- [x] 0.5 — Dependency injection and dependency overrides for testing (code reviewed; 28 tests passed in review environment).
-- [ ] 0.6 — Asynchronous Python and blocking vs non-blocking I/O (implementation merged in PR #5; review benchmark and regression tests passed; final local checks pending).
-- [ ] 0.7 — Final technical review and clean-environment verification.
+- [x] Project bootstrap, health endpoint, and dependency configuration.
+- [x] Reusable fixtures and parametrized endpoint tests.
+- [x] Typed chat API contract, strict validation, and boundary tests.
+- [x] API routers and service layer separation.
+- [x] Dependency injection and dependency overrides for testing.
+- [x] Standalone asynchronous execution and concurrency benchmark.
+- [ ] Clean-environment verification before the Stage 0 release.
 
 ### Stage 1 — Document Ingestion
 
@@ -362,12 +359,12 @@ Invalid request data returns HTTP 422 using FastAPI's default validation error f
 - [ ] Containerize with Docker and configure GitHub Actions.
 - [ ] Verify reproducible deployment and dependency management.
 
-### Stage 6 — Portfolio & Interview
+### Stage 6 — Documentation & Project Release
 
 - [ ] Finalize architecture documentation and engineering trade-offs.
 - [ ] Publish evaluation results and an end-to-end demo.
-- [ ] Document limitations and prepare the first stable release.
-- [ ] Prepare an English technical presentation and project walkthrough.
+- [ ] Document limitations and prepare a documented release.
+- [ ] Prepare a technical project walkthrough and demonstration.
 
 See [PROGRESS.md](PROGRESS.md) for the development history.
 
@@ -401,14 +398,14 @@ The following metrics are planned; no RAG evaluation results are available yet.
 
 | Branch | Purpose |
 |---|---|
-| `main` | Stable releases (intended) |
+| `main` | Stable releases |
 | `dev` | Active development and integration |
 | `feature/*` | New functionality |
 | `experiment/*` | Isolated engineering experiments |
 | `fix/*` | Bug fixes |
 | `refactor/*` | Code restructuring |
 
-The intended workflow uses short-lived branches and pull requests into `dev`. Commits follow the Conventional Commits format:
+The development workflow uses short-lived branches and pull requests into `dev`. Completed milestones are merged into `main`. Commits follow the Conventional Commits format:
 
 ```text
 chore(setup): initialize project
@@ -439,7 +436,7 @@ This project is intended to demonstrate end-to-end AI engineering skills: RAG fu
 - The concurrency experiment simulates I/O using sleep; it does not measure real RAG workloads or production scalability.
 - No authentication, authorization, or production security controls yet.
 - No production deployment, Docker, or CI/CD pipeline yet.
-- Dependency versions are not fully locked; clean-environment installation verification is pending.
+- Dependency versions are not fully locked; installation should be verified in a clean environment before release.
 - No retrieval or answer-quality evaluation has been performed yet.
 
 ## License
