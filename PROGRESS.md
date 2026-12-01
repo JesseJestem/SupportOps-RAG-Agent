@@ -1,127 +1,98 @@
 # Development Progress
 
-## 2026-11-24 to 2026-11-26 — Technical Assessment and Project Bootstrap
+> Current milestone: Stage 0 implementation complete. Stage 1 is next.
 
-### Completed
-- Initial technical assessment: 7/14; follow-up knowledge check: 4.5/5.
-- Task 0.1: initialized Git repository, src layout, pyproject.toml, virtual environment, FastAPI and GET /health.
-- Added API integration test and development tooling.
-- Corrected package imports and migrated the TestClient dependency to httpx2.
-- Local pytest, Ruff, mypy and pip check passed for Task 0.1.
+This log tracks implementation milestones, engineering decisions, and remaining project work.
 
-### Learned
-- Python packaging, editable installation, runtime/development dependencies, ASGI and basic API testing.
+## Stage 0 — Setup & Architecture
 
-### Issues / Gaps
-- Clean-environment installation verification remains pending.
+### 2026-11-24 to 2026-11-26 — Project Bootstrap
 
-## 2026-11-26 — Testing Fundamentals
+- Initialized the Git repository and installable Python package using a `src` layout and `pyproject.toml`.
+- Configured runtime and development dependencies, virtual environments, pytest, Ruff, and mypy.
+- Implemented the FastAPI application and `GET /health`.
+- Added the initial API test, README, MIT license, and `.gitignore`.
+- Adopted `httpx2` for TestClient integration tests.
 
-### Completed
-- Task 0.2: reusable TestClient fixture with setup and teardown, parametrized API tests, positive and negative cases.
-- Reviewed 8 test cases; code review: 9.5/10; knowledge check: 4/5.
-- Final test naming and response assertions corrected; PR #2 merged into dev.
+### 2026-11-26 — API Testing
 
-### Learned
-- Arrange, Act, Assert; fixtures and scopes; test isolation; resource lifecycle; mock, stub and fake fundamentals.
+- Added a reusable TestClient fixture with setup and teardown.
+- Added parametrized endpoint tests, HTTP status checks, and response assertions.
+- Expanded test coverage to eight cases.
+- Merged PR #2 into `dev`.
 
-### Issues / Gaps
-- Practical mocking experience remains pending.
+### 2026-11-27 — Chat API Contract & Validation
 
-## 2026-11-27 — Chat API Contract & Validation
+- Added Pydantic v2 request and response models.
+- Implemented `POST /chat` with a placeholder response.
+- Added whitespace normalization, message length constraints, and strict `top_k` validation.
+- Added positive, negative, and boundary tests, bringing the suite to 26 cases.
+- Merged PR #3 into `dev`.
 
-### Completed
-- Task 0.3: declared Pydantic v2 as a direct dependency and implemented ChatRequest and ChatResponse.
-- Implemented POST /chat stub, whitespace normalization, length constraints and strict top_k validation.
-- Added 15 parametrized validation cases, a response contract test and two schema unit tests.
-- 26 tests reported passing; local quality checks reported passing.
-- PR #3 merged into dev; code review: 9.5/10; knowledge check: 4.5/5.
+### 2026-11-27 — API & Service Layer Refactoring
 
-### Learned
-- Pydantic runtime validation, static typing, constraints, serialization, HTTP errors and boundary value analysis.
+- Extracted health and chat routers using `APIRouter`.
+- Introduced `ChatService` and separated HTTP handling from application logic.
+- Added an isolated service unit test while preserving existing API contracts.
+- Expanded the test suite to 27 cases.
+- Merged PR #4 into `dev`.
 
-## 2026-11-27 — API & Service Layer Refactoring
+### 2026-11-28 — Dependency Injection
 
-### Completed
-- Task 0.4: extracted health and chat routers and introduced ChatService.
-- Separated application assembly, HTTP routing and application logic.
-- Preserved existing API contracts and added an isolated ChatService unit test.
-- PR #4 merged into dev (469f500e63b49cc130d27553087e2a6ffc9ed55a).
-- Code review: 9.5/10; knowledge check: 3.5/5.
-- 27 tests reported passing locally and independently reproduced in the review environment (27 passed in 0.13s).
-- Verified application title and Health/Chat tags in the generated OpenAPI schema.
+- Introduced `get_chat_service` and FastAPI `Depends`.
+- Separated dependency construction from endpoint logic.
+- Added a stub service and dependency override integration test with cleanup.
+- Expanded the test suite to 28 cases.
 
-### Learned
-- Separation of Concerns, APIRouter, Service Layer, thin controllers and composition root.
-- Direction of dependencies, coupling, cohesion and regression testing.
+### 2026-11-30 — Asynchronous Execution Experiment
 
-### Issues / Gaps
-- ChatService is still instantiated directly inside the endpoint; dependency overrides are not implemented.
-- Refine the distinction between APIRouter and FastAPI, coupling strength vs dependency count, and circular imports vs architectural violations.
-- Final local Ruff, mypy, pip check and browser Swagger UI verification remain to be confirmed for Task 0.4.
-- Review tests used Linux, Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5, httpx 0.28.1 and pytest 9.0.2; not the exact local dependency environment.
-- Clean-environment installation verification remains pending.
+- Added an isolated FastAPI application comparing synchronous, blocking asynchronous, non-blocking asynchronous, and thread-offloaded endpoints.
+- Implemented a benchmark using a shared asynchronous HTTP client, `asyncio.gather`, request timeouts, and `perf_counter` timing.
+- Sent five concurrent requests to each endpoint, checking successful HTTP responses.
+- Merged PR #5 into `dev` without changing the main API contracts.
 
-### Next Task
-- Confirm final local checks for Task 0.4.
-- Task 0.5 — Dependency Injection: providers, FastAPI Depends, dependency overrides and isolated service substitution.
+### 2026-12-01 — Stage 0 Milestone
 
-### Current Stage
-- Stage 0 — Setup & Architecture (In Progress).
+**Implemented**
 
-## 2026-11-28 — Dependency Injection
+- Installable Python package and modular FastAPI application.
+- Typed API contracts, input validation, and response serialization.
+- API and service layer separation with dependency injection.
+- Unit and API integration test suite containing 28 cases.
+- Automated linting, formatting, and static type checking configuration.
+- Reproducible concurrency experiment and benchmark instructions.
+- Updated project documentation and roadmap.
 
-### Completed
-- Task 0.5: introduced get_chat_service provider and injected ChatService using Annotated and FastAPI Depends.
-- Added StubChatService and a dependency override integration test with try/finally cleanup.
-- Verified existing API behavior and normalized message delivery to the substituted service.
-- Reviewed dev commit 4c20033d926d7b1a4d68828a8c6a4719c71a41b4; changes were committed directly to dev.
-- Reproduced all 28 tests successfully in the review environment (28 passed in 0.14s).
-- Code review: 9.7/10 (rounded); knowledge check: 4.5/5.
+**Verification before release**
 
-### Learned
-- Dependency injection, providers, dependency resolution and request-scoped caching.
-- Dependency overrides, stub implementations and test isolation.
+- [ ] Install the project and development dependencies in a fresh virtual environment.
+- [ ] Run `pip check`, Ruff, mypy, and pytest.
+- [ ] Verify application startup and the `/health` and `/chat` endpoints.
+- [ ] Merge `dev` into `main` and tag the Stage 0 milestone as `v0.1.0`.
 
-### Issues / Gaps
-- Clarify provider responsibility vs FastAPI dependency resolution.
-- The override test verifies message propagation but not top_k propagation; cleanup removes rather than restores a pre-existing override. Both are optional improvements for now.
-- Local Ruff, formatting, mypy and pip check results remain unconfirmed for the current commit.
-- Review used Linux, Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5, httpx 0.28.1 and pytest 9.0.2 with PYTHONPATH=src; httpx2 and clean installation were not independently checked.
+**Current limitations**
 
-### Next Task
-- Confirm local quality checks.
-- Task 0.6 — Asynchronous Python: coroutines, event loop, blocking vs non-blocking I/O and concurrency.
-- Resume feature-branch workflow.
+- Chat responses are placeholders; no retrieval or LLM integration is implemented.
+- Document ingestion, embeddings, vector storage, and tool calling are planned for subsequent stages.
+- Docker, CI/CD, and production security controls are not implemented yet.
 
-### Current Stage
-- Stage 0 — Setup & Architecture (In Progress).
+## Stage 1 — Document Ingestion (Next)
 
-## 2026-11-30 — Asynchronous Python & FastAPI Concurrency
+- [ ] Create a fictional SaaS support knowledge base in Markdown and TXT.
+- [ ] Implement document loading, normalization, and metadata extraction.
+- [ ] Implement chunking and token-aware text processing.
+- [ ] Integrate an embedding provider and Chroma vector storage.
+- [ ] Add unit and integration tests for the ingestion pipeline.
+- [ ] Document setup, indexing procedures, and design decisions.
 
-### Completed
-- Implemented four isolated experimental endpoints: synchronous, blocking async, non-blocking async, and thread-offloaded.
-- Implemented a reusable AsyncClient benchmark with five concurrent requests per group, sequential endpoint groups, HTTP 200 assertions, 30-second client timeout, and perf_counter timing.
-- Used a targeted Ruff ASYNC251 suppression for the intentionally blocking example.
-- PR #5 merged into dev; reviewed commit d7bd3a533c497b159f25a1e4f292b380419559e6.
-- Reproduced benchmark with one Uvicorn worker: /sync 2.02 s, /async-blocking 10.01 s, /async-nonblocking 2.00 s, /async-thread 2.01 s; all 20 requests returned HTTP 200.
-- Reproduced all 28 existing tests: 28 passed in 0.13 s.
-- Code review: 9.9/10 (rounded); knowledge check: 4.5/5.
+## Roadmap
 
-### Learned
-- Concurrency vs parallelism, coroutines, tasks, event loop, sequential await and asyncio.gather.
-- Blocking vs non-blocking I/O, FastAPI thread pool, asyncio.to_thread, I/O-bound vs CPU/GPU-bound workloads.
-- Benchmark design, resource reuse and the distinction between individual latency and overall throughput.
-
-### Issues / Gaps
-- Clarify that concurrency is not restricted to one thread and that the event loop overlaps waiting rather than speeding up external I/O itself.
-- Practice explaining when to choose sync vs async endpoints and how to handle blocking libraries in English.
-- Benchmark review substituted httpx 0.28.1 for httpx2; source reproduction used Linux, Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5, Uvicorn 0.48.0 and pytest 9.0.2.
-- Exact local httpx2 benchmark output, final pytest, Ruff, mypy and pip check outputs remain unconfirmed. Clean-environment installation is pending.
-
-### Next Task
-- Confirm local benchmark and quality checks to close Task 0.6.
-- Task 0.7 — Stage 0 mock technical interview and clean-environment verification.
-
-### Current Stage
-- Stage 0 — Setup & Architecture (In Progress; Task 0.6 implementation reviewed, local verification pending).
+| Stage | Milestone | Status |
+|---|---|---|
+| 0 | Setup & Architecture | Implementation complete |
+| 1 | Document Ingestion | Next |
+| 2 | Basic RAG | Planned |
+| 3 | Agent & Tool Calling | Planned |
+| 4 | Evaluation & Testing | Planned |
+| 5 | Production Readiness | Planned |
+| 6 | Documentation & Project Release | Planned |
