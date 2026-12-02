@@ -1,0 +1,59 @@
+API ERROR TROUBLESHOOTING GUIDE
+
+OVERVIEW
+
+The SupportOps Cloud REST API allows authorized applications to access support tickets, customer records, and workflow automation features.
+
+API requests must include a valid API key in the Authorization header using the Bearer authentication scheme.
+
+COMMON HTTP ERROR RESPONSES
+
+HTTP 400 — BAD REQUEST
+
+The request contains malformed JSON, missing parameters, or invalid field values.
+
+Verify the request body and ensure that the Content-Type header is set to application/json when sending JSON data.
+
+HTTP 401 — UNAUTHORIZED
+
+The API key is missing, invalid, expired, or revoked.
+
+Verify your Authorization header. If necessary, generate a new API key through Settings > API Access.
+
+HTTP 403 — FORBIDDEN
+
+The API key is valid, but the requested operation is not permitted.
+
+Check the permissions assigned to the API key and confirm that the requested feature is included in your subscription plan.
+
+HTTP 404 — NOT FOUND
+
+The requested endpoint or resource does not exist.
+
+Verify the endpoint URL and resource identifier.
+
+HTTP 429 — TOO MANY REQUESTS
+
+The daily API request limit has been exceeded.
+
+Daily limits:
+
+- Starter: 1,000 requests.
+- Team: 10,000 requests.
+- Business: 50,000 requests.
+
+Daily request limits reset at midnight UTC. Respect the Retry-After response header when it is provided.
+
+HTTP 500 AND 503 — SERVER ERRORS
+
+These errors indicate an internal service failure or temporary service unavailability.
+
+For safe, idempotent requests, retry using exponential backoff with delays of 1, 2, and 4 seconds.
+
+Do not automatically retry operations that create resources unless duplicate execution can be prevented through an idempotency mechanism.
+
+CONTACTING CUSTOMER SUPPORT
+
+Include the HTTP status code, endpoint, request timestamp, and request identifier when reporting API errors.
+
+Never include API keys or other authentication credentials in support tickets.
