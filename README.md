@@ -1,44 +1,32 @@
 # SupportOps RAG Agent
 
-**AI-Powered Support Assistant with RAG, Tool Calling & FastAPI**
+**AI-powered support assistant with RAG, tool calling, and FastAPI**
 
-SupportOps RAG Agent is a Python and FastAPI portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows.
+SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-The goal is to build a reliable, testable, and maintainable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
-
-> **Status:** Stage 0 implementation complete; Stage 1 planned  
-> **Next milestone:** Document Ingestion
+> **Status:** Stage 1 in progress — document loading implemented on `dev`.
+> **Next milestone:** Document parsing and text normalization.
 
 ## Overview
 
-Support teams spend time searching documentation, investigating recurring issues, and creating tickets. The planned assistant will help by:
-
-- Retrieving relevant information from a document knowledge base.
-- Generating answers grounded in retrieved documents and providing source references.
-- Executing predefined tools through LLM function calling.
-- Creating mock support tickets after explicit user confirmation.
-- Handling insufficient context, external service failures, and invalid tool arguments.
-- Measuring retrieval and answer quality through reproducible evaluation.
-
-The project uses fictional support scenarios and synthetic documentation. The initial implementation deliberately avoids LangChain and LangGraph to make the underlying mechanisms explicit.
+The planned assistant will retrieve relevant support documentation, generate grounded answers with sources, execute validated tools, require confirmation for ticket creation, and measure retrieval and answer quality through reproducible evaluation. All knowledge-base content is fictional. The project deliberately avoids LangChain and LangGraph to make the underlying mechanisms explicit.
 
 ## Current Features
 
 - Installable Python package using a `src` layout and `pyproject.toml`.
 - FastAPI application with `GET /health` and a typed `POST /chat` stub.
-- Pydantic v2 request and response models, whitespace normalization, length constraints, and strict validation of retrieval parameters.
+- Pydantic v2 request/response validation, whitespace normalization, and strict retrieval parameter constraints.
+- Separate API routers and service layer, with request-scoped dependency injection and test overrides.
 - Swagger UI, ReDoc, and generated OpenAPI specification.
-- Reusable TestClient fixture with setup and teardown.
-- Parametrized API tests, response contract checks, and Pydantic unit tests, including positive, negative, and boundary cases.
-- Separate health and chat routers, registered by the application entry point.
-- ChatService with a typed interface and no dependency on FastAPI or HTTP.
-- Request-scoped ChatService creation through a FastAPI dependency provider and `Depends`.
-- Integration test with a replaceable service and cleanup of dependency overrides.
-- **28 automated test cases**, including service and schema unit tests.
-- Standalone FastAPI concurrency experiment and HTTP benchmark comparing synchronous, blocking asynchronous, non-blocking asynchronous, and thread-offloaded endpoints.
+- Six fictional Markdown and TXT support documents across account, billing, and troubleshooting categories.
+- Typed internal `Document` model with content validation and source metadata.
+- Recursive UTF-8 document loading, case-insensitive format filtering, deterministic ordering, and stable relative-path identifiers.
+- Fail-fast behavior for invalid supported documents; unsupported files are skipped during directory traversal.
+- 48 defined automated test cases (28 Stage 0 cases and 20 document-loading cases).
+- Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
-The chat endpoint currently returns a fixed response. RAG, LLM integration, and agent tool calling are not yet implemented.
+The chat endpoint still returns a fixed response. Document loading is not yet connected to the API. Embeddings, vector indexing, retrieval, and LLM integration are planned.
 
 ## Tech Stack
 
@@ -46,12 +34,13 @@ The chat endpoint currently returns a fixed response. RAG, LLM integration, and 
 |---|---|---|
 | Language | Python 3.12+ | Implemented |
 | Backend | FastAPI, Uvicorn | Implemented |
-| Data validation | Pydantic v2 | Implemented |
-| Testing | pytest, httpx2 | Implemented |
+| Validation | Pydantic v2 | Implemented |
+| Document loading | pathlib, UTF-8 Markdown/TXT | Implemented |
+| Testing | pytest, httpx2 | In use |
 | Code quality | Ruff, mypy | In use |
-| LLM integration | OpenAI Responses API | Planned |
-| Retrieval | Embeddings, similarity search | Planned |
+| Embeddings | OpenAI Embeddings API | Planned |
 | Vector database | Chroma | Planned |
+| LLM | OpenAI Responses API | Planned |
 | Containerization | Docker | Planned |
 | CI/CD | GitHub Actions | Planned |
 
@@ -59,36 +48,33 @@ The chat endpoint currently returns a fixed response. RAG, LLM integration, and 
 
 ### Prerequisites
 
-- Python 3.12 or higher (development tested on Windows with Python 3.13).
+- Python 3.12 or higher; development uses Python 3.13 on Windows.
 - Git and pip.
 
 No API key or external database is required for the current implementation.
 
 ### Installation
 
-Clone the repository (use the `dev` branch for active development):
-
 ```bash
 git clone https://github.com/JesseJestem/SupportOps-RAG-Agent.git
 cd SupportOps-RAG-Agent
+git switch dev
 python -m venv .venv
 ```
 
-Activate the virtual environment:
+Use `dev` for the current development implementation; `main` contains stable milestones.
 
-**Windows (PowerShell)**
+Windows (PowerShell):
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 ```
 
-**Linux / macOS**
+Linux / macOS:
 
 ```bash
 source .venv/bin/activate
 ```
-
-Install the package and development dependencies:
 
 ```bash
 python -m pip install --upgrade pip
@@ -96,7 +82,7 @@ python -m pip install -e ".[dev]"
 python -m pip check
 ```
 
-Editable installation (`-e`) makes changes to Python source files available without reinstalling the package. The `dev` extra includes testing and code quality tools. Dependency versions are not fully locked yet.
+Editable installation makes source changes available without reinstalling. Dependency versions are not fully locked.
 
 ### Running the Application
 
@@ -104,7 +90,7 @@ Editable installation (`-e`) makes changes to Python source files available with
 python -m uvicorn supportops.main:app --reload
 ```
 
-The `--reload` option is intended for local development only.
+`--reload` is intended for local development only.
 
 | Resource | URL |
 |---|---|
@@ -113,50 +99,29 @@ The `--reload` option is intended for local development only.
 | ReDoc | http://127.0.0.1:8000/redoc |
 | OpenAPI schema | http://127.0.0.1:8000/openapi.json |
 
-### Running Tests
+### Loading the Knowledge Base
 
-From the project root, with the virtual environment activated:
+From the repository root, with the environment activated:
+
+```python
+from pathlib import Path
+from supportops.ingestion.loader import load_documents
+
+documents = load_documents(Path("data/knowledge_base"))
+for document in documents:
+    print(document.document_id, document.category, document.file_type)
+```
+
+Run this example in a Python session. The current sample knowledge base contains six documents. This operation loads documents into memory; it does not create embeddings or index a vector database.
+
+### Running Tests
 
 ```bash
 python -m pytest -v
+python -m pytest tests/test_document_loader.py -v
 ```
 
-Run individual test modules:
-
-```bash
-python -m pytest tests/test_health.py -v
-python -m pytest tests/test_chat.py -v
-python -m pytest tests/test_chat_service.py -v
-```
-
-The current suite covers 8 health/routing cases, 15 chat validation cases, 1 chat response contract case, 2 Pydantic unit tests, 1 ChatService unit test, and 1 dependency override integration test. FastAPI TestClient runs API tests without a separate Uvicorn server or external network requests.
-
-The test suite contains 28 automated test cases. Run the commands below to verify the current checkout in your environment.
-
-### Concurrency Experiment
-
-The experiment is separate from the main application and requires no external APIs. From the repository root, start one Uvicorn worker:
-
-```bash
-python -m uvicorn experiments.async_demo:app --port 8001 --workers 1
-```
-
-In another terminal with the virtual environment activated:
-
-```bash
-python -m experiments.benchmark
-```
-
-The benchmark reuses one asynchronous HTTP client, sends five concurrent requests per endpoint, checks HTTP 200, and measures elapsed wall-clock time with `perf_counter()`. Endpoint groups run sequentially. Each endpoint simulates two seconds of waiting.
-
-| Endpoint | Execution model | Expected | Review measurement |
-|---|---|---:|---:|
-| `/sync` | Synchronous endpoint, worker thread pool | ~2 s | 2.02 s |
-| `/async-blocking` | Blocking sleep on event loop | ~10 s | 10.01 s |
-| `/async-nonblocking` | Non-blocking asyncio sleep | ~2 s | 2.00 s |
-| `/async-thread` | Blocking sleep offloaded to a worker thread | ~2 s | 2.01 s |
-
-All 20 requests returned HTTP 200 in the review reproduction on Linux with Python 3.13.5, FastAPI 0.128.2, Uvicorn 0.48.0 and httpx 0.28.1 substituted for httpx2. These are illustrative measurements, not production load-test results. Exact times depend on the environment. The intentionally blocking endpoint uses a targeted `# noqa: ASYNC251` suppression for demonstration only. The main application's synchronous endpoints remain unchanged. 
+The suite defines 48 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, plus 20 document-loading cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Run the commands to verify the current checkout.
 
 ### Code Quality Checks
 
@@ -168,43 +133,73 @@ python -m mypy src tests experiments
 python -m pytest -v
 ```
 
-To format files automatically:
+Use `python -m ruff format .` to format files and review changes before committing.
+
+### Concurrency Experiment
+
+Start the standalone experiment with one Uvicorn worker:
 
 ```bash
-python -m ruff format .
+python -m uvicorn experiments.async_demo:app --port 8001 --workers 1
 ```
 
-To apply supported lint fixes, review the resulting diff:
+In another activated terminal:
 
 ```bash
-python -m ruff check . --fix
+python -m experiments.benchmark
 ```
+
+The benchmark sends five concurrent requests per endpoint, checks HTTP 200, and measures wall-clock time. Endpoint groups run sequentially, and each request simulates two seconds of waiting.
+
+| Endpoint | Execution model | Expected | Previous review measurement |
+|---|---|---:|---:|
+| `/sync` | Synchronous, worker thread pool | ~2 s | 2.02 s |
+| `/async-blocking` | Blocking sleep on event loop | ~10 s | 10.01 s |
+| `/async-nonblocking` | Non-blocking asyncio sleep | ~2 s | 2.00 s |
+| `/async-thread` | Blocking sleep offloaded to thread | ~2 s | 2.01 s |
+
+These historical measurements were recorded in a Linux review reproduction using Python 3.13.5, FastAPI 0.128.2, Uvicorn 0.48.0, and httpx 0.28.1 substituted for httpx2. They are illustrative, not production load-test results. The experiment is separate from the main application.
 
 ## Project Structure
 
 ```text
 SupportOps-RAG-Agent/
+├── data/
+│   └── knowledge_base/
+│       ├── account/
+│       │   ├── password_reset.md
+│       │   └── two_factor_auth.md
+│       ├── billing/
+│       │   ├── refund_policy.md
+│       │   └── subscription_plans.md
+│       └── troubleshooting/
+│           ├── api_errors.txt
+│           └── login_issues.txt
 ├── experiments/
 │   ├── __init__.py
 │   ├── async_demo.py
 │   └── benchmark.py
-├── src/
-│   └── supportops/
+├── src/supportops/
+│   ├── __init__.py
+│   ├── main.py
+│   ├── schemas.py
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── chat.py
+│   │   ├── dependencies.py
+│   │   └── health.py
+│   ├── services/
+│   │   ├── __init__.py
+│   │   └── chat.py
+│   └── ingestion/
 │       ├── __init__.py
-│       ├── main.py
-│       ├── schemas.py
-│       ├── api/
-│       │   ├── __init__.py
-│       │   ├── chat.py
-│       │   ├── dependencies.py
-│       │   └── health.py
-│       └── services/
-│           ├── __init__.py
-│           └── chat.py
+│       ├── loader.py
+│       └── models.py
 ├── tests/
 │   ├── conftest.py
 │   ├── test_chat.py
 │   ├── test_chat_service.py
+│   ├── test_document_loader.py
 │   └── test_health.py
 ├── .gitignore
 ├── LICENSE
@@ -213,232 +208,227 @@ SupportOps-RAG-Agent/
 └── pyproject.toml
 ```
 
-`main.py` creates the FastAPI application and registers routers. `api/` handles HTTP routing, `schemas.py` defines request and response contracts, and `services/` contains application logic. `api/dependencies.py` provides a new ChatService per request through FastAPI `Depends`. Tests can substitute the provider with a stub and remove the override afterward. The service remains independent of HTTP. `experiments/` contains a separate educational ASGI application and its benchmark; it is not part of the main API.
+The API layer handles HTTP contracts and routing. The service layer contains application logic. The ingestion package is independent of FastAPI and external AI services. Experiments are isolated from the application.
 
 ## System Architecture
 
-### Current implementation
+### Current API
 
 ```mermaid
 flowchart TD
-    Client[HTTP Client] --> API[FastAPI - main.py]
+    Client[HTTP Client] --> API[FastAPI]
     API --> Health[Health router]
     API --> Chat[Chat router]
-    Chat --> Request[ChatRequest validation]
-    Request --> Handler[Chat endpoint]
-    Provider[get_chat_service provider] --> DI[FastAPI Depends]
-    DI --> Handler
+    Chat --> Validation[ChatRequest validation]
+    Validation --> Handler[Chat endpoint]
+    Provider[get_chat_service] --> Handler
     Handler --> Service[ChatService - fixed response]
-    Service --> Response[ChatResponse serialization]
+    Service --> Response[ChatResponse]
 ```
 
-The integration test replaces `get_chat_service` using `app.dependency_overrides`, verifies that the normalized message reaches a `StubChatService`, and removes the override in a `finally` block. No external LLM client is connected.
+### Current document loading
+
+```mermaid
+flowchart TD
+    KB[Markdown and TXT knowledge base] --> Scan[Recursive discovery and sorting]
+    Scan --> Filter[Supported regular files]
+    Filter --> Validate[Resolve and validate path]
+    Validate --> Read[Read UTF-8 text]
+    Read --> Metadata[Extract relative source and metadata]
+    Metadata --> Model[Pydantic Document validation]
+    Model --> Result[List of Document objects]
+```
+
+### Document contract
+
+| Field | Meaning |
+|---|---|
+| `document_id` | Stable relative-path identifier |
+| `title` | Filename-derived title |
+| `content` | Decoded document text |
+| `source` | Knowledge-base-relative POSIX path |
+| `category` | First relative directory, or `general` for root-level files |
+| `file_type` | `md` or `txt` |
+
+The loader resolves paths and rejects resolved file locations outside the knowledge-base root. It preserves Markdown structure and validates nonblank content without stripping it. Python text-mode reading may normalize line endings. Unsupported files are skipped in recursive loading; direct loading rejects unsupported formats. Missing paths, invalid root directories, invalid UTF-8, and empty supported documents raise errors. Renaming a file changes its identifier.
 
 ### Planned architecture
 
 ```mermaid
 flowchart TD
-    Docs[Synthetic knowledge base] --> Ingestion[Document ingestion and chunking]
-    Ingestion --> Embeddings[Embeddings]
-    Embeddings --> DB[(Chroma)]
+    Docs[Knowledge base] --> Loader[Document loader]
+    Loader --> Normalize[Parsing and normalization]
+    Normalize --> Chunks[Token-aware chunking]
+    Chunks --> Embed[Embedding provider]
+    Embed --> DB[(Chroma)]
     User[User] --> API[FastAPI]
     API --> Agent[Agent orchestrator]
     Agent <--> LLM[LLM client]
     Agent --> Retrieval[Knowledge search]
     Retrieval --> DB
+    DB --> Retrieval
     Retrieval --> Agent
     Agent --> Tools[Validated support tools]
     Tools --> Confirm{Explicit user confirmation}
-    Confirm -->|Pending| Proposal[Return pending action]
+    Confirm -->|Pending| Proposal[Pending action]
     Confirm -->|Confirmed| Ticket[Mock ticket service]
     Ticket --> Agent
     Agent --> Answer[Answer and sources]
 ```
 
-This diagram is a conceptual target, not a description of the current implementation. Confirmation will be enforced in application logic before ticket creation, rather than delegated to the LLM.
+This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is planned as a CLI independent of HTTP.
 
 ## API Endpoints
 
-| Method | Endpoint | Description | Status |
-|---|---|---|---|
-| GET | `/health` | Application liveness | Implemented |
-| POST | `/chat` | Validate chat requests and return a response | Implemented (stub) |
-| POST | `/documents/ingest` | Index knowledge-base documents | Planned |
-| POST | `/tickets/confirm` | Confirm a proposed support ticket | Planned |
-| GET | `/tickets/{id}` | Retrieve a mock ticket | Planned |
+| Method | Endpoint | Status |
+|---|---|---|
+| GET | `/health` | Implemented |
+| POST | `/chat` | Implemented (stub) |
+| POST | `/documents/ingest` | Planned; CLI first |
+| POST | `/tickets/confirm` | Planned |
+| GET | `/tickets/{id}` | Planned |
 
 ### GET /health
 
 HTTP 200:
 
 ```json
-{
-  "status": "ok"
-}
+{"status": "ok"}
 ```
 
-This is a basic liveness check. It does not verify the readiness of external services.
+This is a liveness check, not external-service readiness verification.
 
 ### POST /chat
 
-Example request:
-
 ```json
-{
-  "message": "How can I reset my password?",
-  "top_k": 5
-}
+{"message": "How can I reset my password?", "top_k": 5}
 ```
 
-| Field | Type | Default | Constraints |
-|---|---|---|---|
-| `message` | string | Required | 1–2000 characters after trimming leading and trailing whitespace |
-| `top_k` | integer | `5` | 1–20 inclusive; strict integer validation (strings, floats, and booleans rejected) |
+| Field | Type | Constraints |
+|---|---|---|
+| `message` | string | Required; 1–2000 characters after trimming |
+| `top_k` | integer | Default 5; strict integer, 1–20 |
 
-HTTP 200 (current stub response):
+Current HTTP 200 response:
 
 ```json
-{
-  "answer": "Chat is not implemented yet.",
-  "sources": []
-}
+{"answer": "Chat is not implemented yet.", "sources": []}
 ```
 
-Invalid request data returns HTTP 422 using FastAPI's default validation error format. The current implementation does not perform retrieval, call an LLM, or create tickets. The message length limit counts characters, not LLM tokens.
+Invalid request data returns HTTP 422. The message length constraint counts characters, not tokens. The endpoint does not yet perform retrieval or call an LLM.
 
 ## Development Roadmap
 
 ### Stage 0 — Setup & Architecture (Implementation Complete)
 
 - [x] Project bootstrap, health endpoint, and dependency configuration.
-- [x] Reusable fixtures and parametrized endpoint tests.
-- [x] Typed chat API contract, strict validation, and boundary tests.
-- [x] API routers and service layer separation.
-- [x] Dependency injection and dependency overrides for testing.
-- [x] Standalone asynchronous execution and concurrency benchmark.
-- [x] Clean-environment verification before the Stage 0 release.
+- [x] API contracts, strict validation, and automated tests.
+- [x] API routers, service layer, and dependency injection.
+- [x] Standalone concurrency experiment.
+- [x] Clean-environment verification (recorded in the existing project README).
 
-### Stage 1 — Document Ingestion
+### Stage 1 — Document Ingestion (In Progress)
 
-- [ ] Create synthetic Markdown and TXT knowledge-base documents.
-- [ ] Load documents and extract metadata.
-- [ ] Implement text and token-aware chunking.
-- [ ] Generate embeddings and store chunks in Chroma.
-- [ ] Add ingestion tests.
+- [x] 1.1 — Synthetic knowledge base, Document model, loader, and loader tests.
+- [ ] 1.2 — Document parsing and text normalization.
+- [ ] 1.3 — Text chunking and chunk metadata.
+- [ ] 1.4 — Tokenization and token-aware chunking.
+- [ ] 1.5 — Embedding provider with controlled test doubles.
+- [ ] 1.6 — Persistent Chroma vector storage.
+- [ ] 1.7 — Ingestion pipeline, CLI, and repeatable indexing.
+- [ ] 1.8 — Integration tests, documentation, and release verification.
 
 ### Stage 2 — Basic RAG
 
-- [ ] Implement vector similarity search and top-k retrieval.
-- [ ] Construct prompts from retrieved context.
-- [ ] Integrate the OpenAI Responses API.
-- [ ] Replace the `/chat` stub with the RAG pipeline.
-- [ ] Return answers with source references and handle insufficient context.
-- [ ] Add retrieval and RAG integration tests.
+- [ ] Vector similarity search and top-k retrieval.
+- [ ] Context construction and OpenAI Responses API integration.
+- [ ] Grounded answers, source references, and insufficient-context handling.
+- [ ] Retrieval and RAG integration tests.
 
 ### Stage 3 — Agent & Tool Calling
 
-- [ ] Implement function calling and an agent execution loop.
-- [ ] Add knowledge-base search and mock ticket creation tools.
-- [ ] Validate tool arguments and enforce explicit confirmation.
-- [ ] Manage action state and prevent duplicate ticket creation.
-- [ ] Handle tool failures, timeouts, and retries.
+- [ ] Function calling and agent execution loop.
+- [ ] Knowledge search and mock ticket creation tools.
+- [ ] Validated arguments, explicit confirmation, state, and idempotency.
+- [ ] Tool failures, timeouts, and retries.
 
 ### Stage 4 — Evaluation & Testing
 
-- [ ] Create a reproducible golden dataset.
-- [ ] Measure Recall@K and Mean Reciprocal Rank (MRR).
-- [ ] Evaluate answer correctness, groundedness, source accuracy, and abstention.
-- [ ] Add regression tests and mock external LLM dependencies.
-- [ ] Publish reproducible evaluation results.
+- [ ] Golden dataset and retrieval metrics.
+- [ ] Answer correctness, groundedness, source accuracy, and abstention.
+- [ ] Regression tests and reproducible evaluation report.
 
 ### Stage 5 — Production Readiness
 
-- [ ] Add environment-based configuration, structured logging, and error handling.
-- [ ] Configure timeouts, retries, and security safeguards.
-- [ ] Add basic observability.
-- [ ] Containerize with Docker and configure GitHub Actions.
-- [ ] Verify reproducible deployment and dependency management.
+- [ ] Configuration, secrets, structured logging, and error handling.
+- [ ] Timeouts, retries, security, and basic observability.
+- [ ] Docker, GitHub Actions, and reproducible deployment.
 
-### Stage 6 — Documentation & Project Release
+### Stage 6 — Portfolio & Interview
 
-- [ ] Finalize architecture documentation and engineering trade-offs.
-- [ ] Publish evaluation results and an end-to-end demo.
-- [ ] Document limitations and prepare a documented release.
-- [ ] Prepare a technical project walkthrough and demonstration.
+- [ ] Final architecture documentation and engineering trade-offs.
+- [ ] End-to-end demo and documented release.
+- [ ] Technical project walkthrough.
 
 See [PROGRESS.md](PROGRESS.md) for the development history.
 
 ## Engineering Principles
 
-- **Modularity:** Separate HTTP handling, application logic, retrieval, LLM integration, and storage as the project grows.
-- **Testability:** Use unit and integration tests with controlled external dependencies.
-- **Reliability:** Handle errors, timeouts, retries, and invalid responses.
-- **Transparency:** Provide supporting sources and abstain when evidence is insufficient.
-- **Safety:** Validate tool arguments and require explicit confirmation for side effects.
-- **Maintainability:** Use type hints, clear contracts, and automated checks.
-- **Reproducibility:** Document setup and evaluation procedures.
-- **Simplicity:** Introduce abstractions only when they solve a concrete problem.
+- Separation of concerns: API, application logic, ingestion, retrieval, LLM, and storage.
+- Testability: typed contracts, isolated unit tests, and controlled external dependencies.
+- Reliability: explicit failures, deterministic behavior, timeouts, and retries where appropriate.
+- Transparency: source traceability and abstention when evidence is insufficient.
+- Safety: validated tool arguments and explicit confirmation for side effects.
+- Simplicity: introduce abstractions only when they address a concrete problem.
+- Reproducibility: documented setup, indexing, and evaluation procedures.
 
 ## Evaluation Strategy
 
-The following metrics are planned; no RAG evaluation results are available yet.
+No RAG evaluation has been performed yet. Planned metrics:
 
 | Metric | Purpose |
 |---|---|
-| Recall@K | Measure retrieval of relevant documents |
-| MRR | Measure the rank of the first relevant result |
-| Answer correctness | Evaluate factual accuracy |
-| Groundedness | Evaluate support from retrieved context |
-| Source accuracy | Verify source references |
-| Abstention accuracy | Evaluate behavior when evidence is insufficient |
-| Tool success rate | Measure successful tool execution |
-| Response latency | Measure application performance |
+| Recall@K | Relevant retrieval coverage |
+| MRR | Rank of first relevant result |
+| Answer correctness | Factual accuracy |
+| Groundedness | Support from retrieved context |
+| Source accuracy | Correct source references |
+| Abstention accuracy | Insufficient-evidence behavior |
+| Tool success rate | Reliable execution |
+| Response latency | Application performance |
 
 ## Git Workflow
 
 | Branch | Purpose |
 |---|---|
-| `main` | Stable releases |
+| `main` | Stable milestones |
 | `dev` | Active development and integration |
 | `feature/*` | New functionality |
-| `experiment/*` | Isolated engineering experiments |
+| `experiment/*` | Isolated experiments |
 | `fix/*` | Bug fixes |
 | `refactor/*` | Code restructuring |
 
-The development workflow uses short-lived branches and pull requests into `dev`. Completed milestones are merged into `main`. Commits follow the Conventional Commits format:
-
-```text
-chore(setup): initialize project
-feat(api): implement chat schemas and request validation
-test(api): add fixtures and parametrized endpoint tests
-refactor(api): separate routing and service logic
-refactor(api): introduce dependency injection and overrides
-feat(experiments): add FastAPI concurrency benchmark
-```
-
-## Project Goals
-
-This project is intended to demonstrate end-to-end AI engineering skills: RAG fundamentals, tool calling, Python backend development, automated testing, evaluation, production reliability, and explainable system design decisions.
+Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main`. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
 
 ## Security & Data
 
-- All planned knowledge-base documents and tickets are fictional.
-- No real customer data or proprietary employer information is used.
-- API keys and credentials must never be committed to Git.
-- Future credentials will be supplied through environment variables.
-- Actions with side effects will require explicit confirmation and validated arguments.
+- Knowledge-base documents and future mock tickets are fictional.
+- No real customer or proprietary employer data is used.
+- Secrets must never be committed to Git; future credentials will use environment configuration.
+- Resolved document paths must remain inside the configured knowledge-base root.
+- The current loader is intended for trusted local files, not arbitrary user uploads.
+- Future side-effecting actions require explicit confirmation and validated arguments.
 
 ## Current Limitations
 
-- Chat responses are fixed; no LLM, embeddings, vector database, or RAG pipeline is connected.
-- No agent loop, tool execution, or ticket storage.
-- ChatService is injected through a replaceable provider, but its retrieval and LLM dependencies have not been implemented.
-- The concurrency experiment simulates I/O using sleep; it does not measure real RAG workloads or production scalability.
-- No authentication, authorization, or production security controls yet.
-- No production deployment, Docker, or CI/CD pipeline yet.
-- Dependency versions are not fully locked; installation should be verified in a clean environment before release.
-- No retrieval or answer-quality evaluation has been performed yet.
+- No separate structure-aware parser, text normalization pipeline, chunking, embeddings, vector indexing, or retrieval yet.
+- Documents are read entirely into memory; file-size limits and symlink deduplication are not implemented.
+- Chat returns a fixed response; ingestion is not connected to HTTP.
+- No agent loop, tool execution, or ticket persistence.
+- No authentication, authorization, production security controls, Docker, or CI/CD yet.
+- Dependency versions are not fully locked.
+- No retrieval or answer-quality evaluation yet.
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+MIT License. See [LICENSE](LICENSE).
