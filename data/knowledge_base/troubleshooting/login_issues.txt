@@ -1,0 +1,51 @@
+LOGIN TROUBLESHOOTING GUIDE
+
+OVERVIEW
+
+This guide describes common login problems encountered by SupportOps Cloud users and provides recommended troubleshooting procedures.
+
+1. INCORRECT EMAIL ADDRESS OR PASSWORD
+
+Verify that you are using the email address associated with your account. Passwords are case-sensitive.
+
+Check whether Caps Lock is enabled and ensure that no unnecessary spaces were included when copying your password.
+
+If you cannot remember your password, use the Forgot Password option on the login page. Password reset links remain valid for 30 minutes.
+
+2. TEMPORARILY LOCKED ACCOUNT
+
+After five consecutive failed password attempts, the account is temporarily locked for 15 minutes.
+
+Wait until the lockout period expires before attempting to sign in again.
+
+If you cannot remember your password, request a password reset.
+
+3. TWO-FACTOR AUTHENTICATION FAILURE
+
+Ensure that your authenticator application is configured for the correct SupportOps Cloud account.
+
+Enable automatic date and time synchronization on your device.
+
+Authentication codes expire every 30 seconds.
+
+If your authenticator device is unavailable, use one of your unused recovery codes. Each account receives eight recovery codes when 2FA is enabled.
+
+4. BROWSER AND SESSION PROBLEMS
+
+If the login page repeatedly redirects or fails to load:
+
+- Clear browser cookies and cached data.
+- Enable cookies and JavaScript.
+- Temporarily disable browser extensions.
+- Try signing in using a private browsing window.
+- Update your browser to the latest supported version.
+
+Browser sessions expire after 12 hours of inactivity.
+
+5. CONTACTING CUSTOMER SUPPORT
+
+If troubleshooting does not resolve the problem, provide customer support with your registered email address, browser version, approximate time of failure, and the displayed error message.
+
+Never include passwords, authentication codes, or recovery codes in support requests.
+
+Support agents may require additional identity verification before restoring account access.
