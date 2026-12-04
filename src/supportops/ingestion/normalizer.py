@@ -11,13 +11,16 @@ def normalize_text(text: str) -> str:
 
     lines = text.split("\n")
 
-    while lines and not lines[0].strip():
-        lines.pop(0)
+    start = 0
+    end = len(lines)
 
-    while lines and not lines[-1].strip():
-        lines.pop()
+    while start < end and not lines[start].strip():
+        start += 1
 
-    if not lines:
+    while end > start and not lines[end - 1].strip():
+        end -= 1
+
+    if start == end:
         raise ValueError("Text cannot be empty")
 
     n_text = "\n".join(lines)

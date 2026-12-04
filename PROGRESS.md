@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 1 — Document Ingestion. Task 1.1 implemented; final verification pending. Next: Task 1.2 — Parsing & Text Normalization.
+> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1 and 1.2 implemented. Next: Task 1.3 — Text Chunking. Full-checkout verification for Task 1.2 remains pending.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -85,20 +85,52 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 **Verification**
 
 - [x] Source-code review of document model, loader, tests, and synthetic documents.
-- [x] Confirm current-checkout `pip check`, Ruff, mypy, and pytest results.
+- [x] Confirm current-checkout `pip check`, Ruff, mypy, and pytest results (recorded in the repository progress log).
 
 **Known limitations**
 
 - The loader reads complete files into memory and is designed for trusted local documents.
 - Symlink deduplication and stronger model-level source invariants are deferred.
-- Parsing, normalization, chunking, embeddings, vector storage, and retrieval are not implemented yet.
+- At this milestone, parsing, normalization, chunking, embeddings, vector storage, and retrieval were not implemented yet.
 
-**Next task:** Task 1.2 — Parsing & Text Normalization.
+### 2026-12-04 — Task 1.2: Parsing & Text Normalization
+
+**Completed implementation**
+
+- Added `supportops.ingestion.normalizer` with typed `normalize_text()` and `normalize_document()` functions.
+- Converted CRLF and CR line endings to LF and applied Unicode NFC normalization using the standard library.
+- Removed leading and trailing blank lines while preserving internal blank lines, indentation, tabs, significant trailing spaces, and Markdown formatting.
+- Rejected empty and whitespace-only text with `ValueError`.
+- Preserved all Document metadata and created new validated instances using `model_dump()` and `Document.model_validate()` without mutating the original document.
+- Added 14 automated normalization test cases, bringing the defined suite to 62 cases.
+- Integrated the changes into `dev` (commit `016440f`) without modifying the loader, API contracts, or runtime dependencies.
+
+**Engineering decisions**
+
+- Use conservative NFC normalization instead of NFKC to avoid changing compatibility characters.
+- Keep text normalization deterministic, idempotent, and free from filesystem and network side effects.
+- Keep the loader and normalizer independent until the ingestion pipeline is implemented.
+- Preserve Markdown structure for later chunking rather than introduce a dedicated parser prematurely.
+- Revalidate normalized documents instead of using unvalidated Pydantic model updates.
+
+**Verification**
+
+- [x] Source-code review of the normalizer, Document model, and tests.
+- [x] All 14 normalization cases passed in an isolated reproduction of the reviewed source and tests using Python 3.13.5, Pydantic 2.13.5, and pytest 9.0.2.
+- [ ] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
+
+**Known limitations**
+
+- Repeated `list.pop(0)` can introduce quadratic complexity for documents with many leading blank lines. This is non-blocking for the current small, trusted knowledge base.
+- A separate structure-aware parser is not implemented. The normalizer intentionally preserves document structure rather than extracting an abstract syntax tree.
+- The loader and normalizer are not yet connected through an automated ingestion pipeline. Chunking, tokenization, embeddings, vector storage, and retrieval remain planned.
+
+**Next task:** Task 1.3 — Text Chunking.
 
 ### Stage 1 Checklist
 
 - [x] 1.1 — Knowledge base, Document model, loader, and loader tests implemented.
-- [ ] 1.2 — Parsing and text normalization.
+- [x] 1.2 — Conservative text normalization and normalization tests implemented.
 - [ ] 1.3 — Text chunking and metadata propagation.
 - [ ] 1.4 — Tokenization and token-aware chunking.
 - [ ] 1.5 — Embedding provider and test doubles.
