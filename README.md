@@ -4,8 +4,8 @@
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Status:** Stage 1 in progress — document loading and text normalization implemented on `dev`.
-> **Next milestone:** Text chunking and chunk metadata.
+> **Status:** Stage 1 in progress — document loading, text normalization, and character-based chunking implemented on `dev`.
+> **Next milestone:** Tokenization and token-aware chunking.
 
 ## Overview
 
@@ -24,11 +24,14 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - Fail-fast behavior for invalid supported documents; unsupported files are skipped during directory traversal.
 - Conservative text normalization: LF line endings, Unicode NFC, and removal of leading and trailing blank lines while preserving internal whitespace and Markdown structure.
 - Non-mutating document normalization with metadata preservation and Pydantic revalidation.
-- 62 defined automated test cases (28 Stage 0, 20 document-loading, and 14 normalization cases).
+- Character-based sliding-window chunking with configurable size and overlap, deterministic identifiers, and source metadata propagation.
+- Typed `Chunk` model with strict nonnegative indices and cross-field character-offset validation.
+- Linear-time boundary trimming in the normalizer using indices and slicing.
+- 91 defined automated test cases (28 Stage 0, 20 document-loading, 14 normalization, and 29 chunking cases).
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
-The chat endpoint still returns a fixed response. Document loading and normalization are independent components and are not yet connected to the API or an automated ingestion pipeline. Embeddings, vector indexing, retrieval, and LLM integration are planned.
+The chat endpoint still returns a fixed response. Document loading, normalization, and chunking are independent components and are not yet connected to the API or an automated ingestion pipeline. Embeddings, vector indexing, retrieval, and LLM integration are planned.
 
 ## Tech Stack
 
@@ -39,6 +42,8 @@ The chat endpoint still returns a fixed response. Document loading and normaliza
 | Validation | Pydantic v2 | Implemented |
 | Document loading | pathlib, UTF-8 Markdown/TXT | Implemented |
 | Text normalization | unicodedata, Unicode NFC | Implemented |
+| Text chunking | Python character-based sliding window | Implemented |
+| Tokenization | Token-aware processing | Planned |
 | Testing | pytest, httpx2 | In use |
 | Code quality | Ruff, mypy | In use |
 | Embeddings | OpenAI Embeddings API | Planned |
@@ -102,23 +107,26 @@ python -m uvicorn supportops.main:app --reload
 | ReDoc | http://127.0.0.1:8000/redoc |
 | OpenAPI schema | http://127.0.0.1:8000/openapi.json |
 
-### Loading and Normalizing the Knowledge Base
+### Loading, Normalizing, and Chunking the Knowledge Base
 
 From the repository root, with the environment activated:
 
 ```python
 from pathlib import Path
+from supportops.ingestion.chunker import chunk_documents
 from supportops.ingestion.loader import load_documents
 from supportops.ingestion.normalizer import normalize_document
 
 documents = load_documents(Path("data/knowledge_base"))
 normalized_documents = [normalize_document(document) for document in documents]
 
-for document in normalized_documents:
-    print(document.document_id, document.category, document.file_type)
+chunks = chunk_documents(normalized_documents, chunk_size=500, chunk_overlap=100)
+
+for chunk in chunks:
+    print(chunk.chunk_id, chunk.source, chunk.start_char, chunk.end_char)
 ```
 
-Run this example in a Python session. The current sample knowledge base contains six documents. This example explicitly composes the loader and normalizer in memory. The loader does not normalize documents automatically. Normalization returns new Document instances; the original objects remain unchanged. This workflow does not create chunks, generate embeddings, or index a vector database.
+Run this example in a Python session. The current sample knowledge base contains six documents. This example explicitly composes the loader, normalizer, and chunker in memory. None of these steps invokes the next automatically. Normalization returns new Document instances, and chunking preserves the input objects. Offsets refer to the normalized document text in this example. This workflow does not generate embeddings or index a vector database.
 
 ### Running Tests
 
@@ -126,9 +134,10 @@ Run this example in a Python session. The current sample knowledge base contains
 python -m pytest -v
 python -m pytest tests/test_document_loader.py -v
 python -m pytest tests/test_normalizer.py -v
+python -m pytest tests/test_chunker.py -v
 ```
 
-The suite defines 62 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, and 14 normalization cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. They run without filesystem or network access. Run the commands to verify the current checkout.
+The suite defines 91 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, and 29 chunking cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
 
 ### Code Quality Checks
 
@@ -200,6 +209,7 @@ SupportOps-RAG-Agent/
 │   │   └── chat.py
 │   └── ingestion/
 │       ├── __init__.py
+│       ├── chunker.py
 │       ├── loader.py
 │       ├── models.py
 │       └── normalizer.py
@@ -207,6 +217,7 @@ SupportOps-RAG-Agent/
 │   ├── conftest.py
 │   ├── test_chat.py
 │   ├── test_chat_service.py
+│   ├── test_chunker.py
 │   ├── test_document_loader.py
 │   ├── test_health.py
 │   └── test_normalizer.py
@@ -251,9 +262,13 @@ flowchart TD
     Text --> Trim[Remove outer blank lines]
     Trim --> ValidateAgain[Pydantic revalidation]
     ValidateAgain --> Normalized[New normalized Document objects]
+    Normalized --> Chunker[Explicit call to chunk_documents]
+    Chunker --> Windows[Character windows with overlap]
+    Windows --> ChunkModel[Pydantic Chunk validation and metadata]
+    ChunkModel --> Output[List of Chunk objects]
 ```
 
-The loader and normalizer are independently callable. This diagram shows manual composition, not an implemented pipeline or HTTP endpoint.
+The loader, normalizer, and chunker are independently callable. This diagram shows manual composition, not an implemented pipeline or HTTP endpoint.
 
 ### Document contract
 
@@ -278,6 +293,40 @@ The loader resolves paths and rejects resolved file locations outside the knowle
 The normalizer deliberately preserves internal blank lines, indentation, tabs, and significant trailing spaces. NFC preserves compatibility distinctions rather than applying NFKC transformations. Text normalization is deterministic and idempotent: for valid input, applying it twice produces the same text as applying it once. It does not read files, access external services, or parse Markdown into a structural representation.
 
 `normalize_document()` uses `model_dump()` and `Document.model_validate()` to construct and validate the new model. This avoids relying on unvalidated updates through `model_copy(update=...)`.
+
+Boundary trimming uses two indices and a single slice instead of repeatedly removing the first list element. This avoids quadratic list-shifting cost while preserving the normalization contract.
+
+### Chunking contract
+
+| Function | Behavior |
+|---|---|
+| `chunk_document(document, chunk_size=500, chunk_overlap=100)` | Returns ordered, validated chunks for one document. |
+| `chunk_documents(documents, chunk_size=500, chunk_overlap=100)` | Returns a flat list of chunks in document order; validates parameters even for an empty input list. |
+
+The baseline uses Python string slicing (Unicode code points, not bytes or tokens). The chunk size must be positive and overlap must satisfy `0 <= chunk_overlap < chunk_size`. Invalid numeric ranges raise `ValueError`. The step equals `chunk_size - chunk_overlap`. Whitespace-only windows are skipped without stripping stored content; iteration stops when a window reaches the end of the document, avoiding redundant trailing windows.
+
+| Chunk field | Meaning |
+|---|---|
+| `chunk_id` | Deterministic identifier: `<document_id>::<chunk_index>` |
+| `document_id` | Parent document identifier |
+| `title`, `source`, `category`, `file_type` | Metadata copied from the parent document |
+| `content` | Nonblank, unmodified text slice |
+| `chunk_index` | Zero-based sequential index among emitted chunks of the document |
+| `start_char` | Inclusive offset into the input document content |
+| `end_char` | Exclusive offset into the input document content |
+
+The model requires strict nonnegative integer offsets and indices, `end_char > start_char`, and `len(content) == end_char - start_char`. The chunker preserves metadata and does not mutate its input. It emits identical results for unchanged content and settings. All non-whitespace characters are covered; whitespace-only gaps may be omitted. Offsets refer to the input text at the time of chunking, not necessarily the original file before normalization.
+
+For example, splitting `ABCDEFGHIJKLMNOPQRST` with size 8 and overlap 3 yields:
+
+| Index | Content | Start | End (exclusive) |
+|---:|---|---:|---:|
+| 0 | `ABCDEFGH` | 0 | 8 |
+| 1 | `FGHIJKLM` | 5 | 13 |
+| 2 | `KLMNOPQR` | 10 | 18 |
+| 3 | `PQRST` | 15 | 20 |
+
+For a document of length N, chunk size S, overlap O, and step D = S - O, the number of visited windows is K = 1 + ceil(max(0, N - S) / D) for nonempty input. The algorithm processes the sliced text of each window, not just one constant-time operation per window. Assuming bounded metadata and integer parameters, time and worst-case output space are O(K * min(S, N)); overlapping text increases both costs. Fixed settings yield linear scaling with document length. Chunking is a baseline, not a claim of optimal retrieval quality.
 
 ### Planned architecture
 
@@ -358,7 +407,7 @@ Invalid request data returns HTTP 422. The message length constraint counts char
 
 - [x] 1.1 — Synthetic knowledge base, Document model, loader, and loader tests.
 - [x] 1.2 — Conservative text normalization and normalization tests (no separate structure-aware parser).
-- [ ] 1.3 — Text chunking and chunk metadata.
+- [x] 1.3 — Character-based sliding-window chunking, Chunk model, metadata, and tests.
 - [ ] 1.4 — Tokenization and token-aware chunking.
 - [ ] 1.5 — Embedding provider with controlled test doubles.
 - [ ] 1.6 — Persistent Chroma vector storage.
@@ -448,8 +497,11 @@ Use short-lived branches and pull requests into `dev`, then merge completed mile
 
 ## Current Limitations
 
-- No separate structure-aware parser, automated ingestion pipeline, chunking, embeddings, vector indexing, or retrieval yet.
-- Text normalization does not remove internal blank lines or perform format-specific structural analysis. Repeated removal from the front of a list can be quadratic for inputs with many leading blank lines; the current implementation targets small local documents.
+- No separate structure-aware parser, automated ingestion pipeline, token-aware chunking, embeddings, vector indexing, or retrieval yet.
+- Text normalization does not remove internal blank lines or perform format-specific structural analysis.
+- Character-based windows can split words, sentences, and grapheme clusters; no token budget is enforced yet.
+- Chunk identifiers are stable for repeated processing but are not content hashes. Duplicate document identifiers can cause collisions; stale chunk removal on re-indexing is not implemented.
+- Chunk offsets refer to the supplied document text, not raw file byte offsets. Numeric chunk settings are type-annotated and range-validated but not strictly runtime type-validated.
 - Documents are read entirely into memory; file-size limits and symlink deduplication are not implemented.
 - Chat returns a fixed response; ingestion is not connected to HTTP.
 - No agent loop, tool execution, or ticket persistence.
