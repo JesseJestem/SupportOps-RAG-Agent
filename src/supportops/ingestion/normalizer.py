@@ -6,7 +6,6 @@ from supportops.ingestion.models import Document
 def normalize_text(text: str) -> str:
     text = text.replace("\r\n", "\n")
     text = text.replace("\r", "\n")
-
     text = unicodedata.normalize("NFC", text)
 
     lines = text.split("\n")
@@ -23,9 +22,7 @@ def normalize_text(text: str) -> str:
     if start == end:
         raise ValueError("Text cannot be empty")
 
-    n_text = "\n".join(lines)
-
-    return n_text
+    return "\n".join(lines[start:end])
 
 
 def normalize_document(document: Document) -> Document:
