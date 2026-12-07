@@ -15,7 +15,8 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi",
     "uvicorn[standard]",
-    "pydantic>=2,<3"
+    "pydantic>=2,<3",
+    "tiktoken"
 ]
 
 # Development dependencies
