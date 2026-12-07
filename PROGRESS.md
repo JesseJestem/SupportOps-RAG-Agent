@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1 and 1.2 implemented. Next: Task 1.3 — Text Chunking. Full-checkout verification for Task 1.2 remains pending.
+> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.4 implemented. Next: Task 1.5 — Embedding Provider. Full-checkout verification remains pending.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -117,22 +117,99 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 - [x] Source-code review of the normalizer, Document model, and tests.
 - [x] All 14 normalization cases passed in an isolated reproduction of the reviewed source and tests using Python 3.13.5, Pydantic 2.13.5, and pytest 9.0.2.
-- [ ] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
+- [x] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
 
 **Known limitations**
 
-- Repeated `list.pop(0)` can introduce quadratic complexity for documents with many leading blank lines. This is non-blocking for the current small, trusted knowledge base.
+- At this milestone, repeated `list.pop(0)` could introduce quadratic complexity for documents with many leading blank lines. This was addressed in Task 1.3.
 - A separate structure-aware parser is not implemented. The normalizer intentionally preserves document structure rather than extracting an abstract syntax tree.
-- The loader and normalizer are not yet connected through an automated ingestion pipeline. Chunking, tokenization, embeddings, vector storage, and retrieval remain planned.
+- At this milestone, the loader and normalizer were not connected through an automated ingestion pipeline. Chunking, tokenization, embeddings, vector storage, and retrieval were still planned.
 
-**Next task:** Task 1.3 — Text Chunking.
+**Next task at this milestone:** Task 1.3 — Text Chunking.
+
+### 2026-12-05 — Task 1.3: Text Chunking
+
+**Completed implementation**
+
+- Added `Chunk`, a typed Pydantic model containing parent document metadata, nonblank content, stable identifiers, sequential indices, and character offsets.
+- Added strict nonnegative integer constraints and cross-field validation for ordered offsets and content length.
+- Implemented `chunk_document()` and `chunk_documents()` in `supportops.ingestion.chunker` using character-based sliding windows (defaults: 500 characters and 100 characters of overlap).
+- Added shared range validation, including validation for an empty document batch.
+- Preserved original text slices and all document metadata; skipped whitespace-only windows and stopped when reaching the end of the input text.
+- Generated deterministic chunk IDs in the form `<document_id>::<chunk_index>` and preserved document and chunk order without mutating inputs.
+- Optimized normalizer boundary trimming using indices and slicing, replacing repeated front-of-list removals.
+- Added 29 automated chunking test cases, bringing the defined suite to 91 cases.
+- Integrated changes into `dev` (commit `bd13b88`) without introducing runtime dependencies or changing HTTP contracts.
+
+**Engineering decisions**
+
+- Use character-based sliding-window chunking as a simple evaluation baseline before token-aware and structure-aware alternatives.
+- Keep the loader, normalizer, and chunker independently callable until the pipeline is introduced.
+- Preserve exact input-text offsets and metadata for source traceability; offsets are not raw file byte positions.
+- Use deterministic position-based IDs for repeatable indexing, with duplicate-document handling and stale-record cleanup deferred to ingestion orchestration.
+- Avoid quadratic list-shifting work in text normalization.
+
+**Verification**
+
+- [x] Static source review of the chunker, Chunk model, optimized normalizer, and 29 new test cases.
+- [x] Previously recorded independent isolated checks on a manually reproduced implementation: 117,792 small-input chunking configurations passed, including coverage of non-whitespace characters, size bounds, metadata, stable IDs, offsets, and non-mutation. Additional invalid-parameter and normalization checks passed. Environment: Python 3.13.5 and Pydantic 2.13.5.
+- [x] Run the actual repository test suite (91 defined cases), Ruff, mypy, and `pip check` in the project environment. The isolated checks are not a substitute for the repository test suite.
+
+**Known limitations**
+
+- Character-based splitting does not enforce token limits and may split words, sentences, or grapheme clusters.
+- Large overlap increases repeated text processing and output memory.
+- Chunk settings have type hints and numeric range checks but no strict runtime type validation.
+- Duplicate document IDs and stale chunks after updates require explicit handling during indexing.
+- No automatic ingestion pipeline, embeddings, vector storage, or retrieval yet.
+
+**Next task at this milestone:** Task 1.4 — Tokenization & Token-aware Chunking.
+
+### 2026-12-07 — Task 1.4: Tokenization & Token-aware Chunking
+
+**Completed implementation**
+
+- Added `tiktoken` as a runtime dependency in `pyproject.toml`.
+- Implemented `get_encoding()` and `count_tokens()` in `supportops.ingestion.tokenizer` using model-specific encoding selection and `encode_ordinary()`.
+- Added `chunk_document_by_tokens()` and `chunk_documents_by_tokens()` to the existing chunker while retaining the original character-based baseline.
+- Enforced configurable token and character limits by repeatedly halving oversized character windows.
+- Bounded actual character overlap to half the accepted window length, guaranteeing a positive step and no gaps between visited windows.
+- Preserved exact input-text slices, offsets, parent metadata, sequential indices, deterministic chunk IDs, and non-mutation behavior.
+- Added fail-fast validation for invalid settings, unmapped model names, and a one-code-point window exceeding the configured token budget.
+- Added 5 tokenizer and 23 token-aware chunking test cases, bringing the defined suite to 119 cases.
+- Integrated implementation into `dev` (commit `698fbfd`) without changing the `Chunk` model or HTTP contracts.
+
+**Engineering decisions**
+
+- Keep token counting independent from embedding API calls and external vector storage.
+- Use `text-embedding-3-small` as the default encoding-selection model; leave the model configurable.
+- Prefer Unicode-safe character slicing with per-window token validation over slicing and decoding token ID arrays.
+- Use geometric window reduction as a simple baseline, without requiring maximal token utilization.
+- Preserve the original chunking functions for future retrieval evaluation; treat tokenizer selection and API model-limit validation as separate responsibilities.
+
+**Verification**
+
+- [x] Static source review of tokenizer, both token-aware chunking functions, parameter validation, dependency declaration, and 28 new test cases.
+- [x] Reviewed the progress and coverage invariants of the dynamic-overlap algorithm.
+- [x] Run the 28 new cases and the full 119-case pytest suite, Ruff, mypy, and `pip check` in the project environment. The review environment did not have tiktoken available and installation was unsuccessful; test execution was not verified in this review.
+
+**Known limitations**
+
+- The local token budget is not validated against the actual embedding model's maximum input or batch limits yet.
+- Halving may underutilize the budget, and BPE token counts are not strictly monotonic with string length. The algorithm can reject a tiny budget rather than search all possible prefixes.
+- Repeated tokenization can increase CPU cost; throughput has not been benchmarked.
+- Character boundaries can split grapheme clusters, words, and sentences. First-use tokenizer vocabulary loading may require network access.
+- IDs do not encode the chunking strategy or model; duplicate IDs and stale chunks must be managed during indexing.
+- No embedding provider, Chroma storage, automated ingestion pipeline, or retrieval yet.
+
+**Next task:** Task 1.5 — Embedding Provider.
 
 ### Stage 1 Checklist
 
 - [x] 1.1 — Knowledge base, Document model, loader, and loader tests implemented.
 - [x] 1.2 — Conservative text normalization and normalization tests implemented.
-- [ ] 1.3 — Text chunking and metadata propagation.
-- [ ] 1.4 — Tokenization and token-aware chunking.
+- [x] 1.3 — Character-based chunking, Chunk model, metadata propagation, and tests implemented.
+- [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests implemented.
 - [ ] 1.5 — Embedding provider and test doubles.
 - [ ] 1.6 — Chroma vector storage.
 - [ ] 1.7 — Ingestion pipeline and CLI.

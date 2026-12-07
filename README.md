@@ -4,8 +4,8 @@
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Status:** Stage 1 in progress — document loading, text normalization, and character-based chunking implemented on `dev`.
-> **Next milestone:** Tokenization and token-aware chunking.
+> **Status:** Stage 1 in progress — document loading, text normalization, character-based and token-aware chunking implemented on `dev`.
+> **Next milestone:** Embedding provider.
 
 ## Overview
 
@@ -27,7 +27,9 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - Character-based sliding-window chunking with configurable size and overlap, deterministic identifiers, and source metadata propagation.
 - Typed `Chunk` model with strict nonnegative indices and cross-field character-offset validation.
 - Linear-time boundary trimming in the normalizer using indices and slicing.
-- 91 defined automated test cases (28 Stage 0, 20 document-loading, 14 normalization, and 29 chunking cases).
+- Model-specific token counting with `tiktoken`, including literal treatment of special-token-like text.
+- Token-aware character slicing with dynamic window reduction, bounded overlap, exact character offsets, and configurable token limits.
+- 119 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, and 23 token-aware chunking cases).
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
@@ -42,8 +44,8 @@ The chat endpoint still returns a fixed response. Document loading, normalizatio
 | Validation | Pydantic v2 | Implemented |
 | Document loading | pathlib, UTF-8 Markdown/TXT | Implemented |
 | Text normalization | unicodedata, Unicode NFC | Implemented |
-| Text chunking | Python character-based sliding window | Implemented |
-| Tokenization | Token-aware processing | Planned |
+| Text chunking | Character-based and token-aware sliding windows | Implemented |
+| Tokenization | tiktoken, model-specific BPE encodings | Implemented |
 | Testing | pytest, httpx2 | In use |
 | Code quality | Ruff, mypy | In use |
 | Embeddings | OpenAI Embeddings API | Planned |
@@ -113,20 +115,29 @@ From the repository root, with the environment activated:
 
 ```python
 from pathlib import Path
-from supportops.ingestion.chunker import chunk_documents
+from supportops.ingestion.chunker import chunk_documents_by_tokens
 from supportops.ingestion.loader import load_documents
 from supportops.ingestion.normalizer import normalize_document
+from supportops.ingestion.tokenizer import count_tokens
 
 documents = load_documents(Path("data/knowledge_base"))
 normalized_documents = [normalize_document(document) for document in documents]
 
-chunks = chunk_documents(normalized_documents, chunk_size=500, chunk_overlap=100)
+model = "text-embedding-3-small"
+chunks = chunk_documents_by_tokens(
+    normalized_documents,
+    max_tokens=256,
+    chunk_size=1000,
+    chunk_overlap=100,
+    model=model,
+)
 
 for chunk in chunks:
-    print(chunk.chunk_id, chunk.source, chunk.start_char, chunk.end_char)
+    print(chunk.chunk_id, chunk.source, chunk.start_char, chunk.end_char,
+          count_tokens(chunk.content, model=model))
 ```
 
-Run this example in a Python session. The current sample knowledge base contains six documents. This example explicitly composes the loader, normalizer, and chunker in memory. None of these steps invokes the next automatically. Normalization returns new Document instances, and chunking preserves the input objects. Offsets refer to the normalized document text in this example. This workflow does not generate embeddings or index a vector database.
+Run this example in a Python session. The current sample knowledge base contains six documents. This example explicitly composes the loader, normalizer, and chunker in memory. None of these steps invokes the next automatically. Normalization returns new Document instances, and chunking preserves the input objects. Offsets refer to the normalized document text in this example. The original character-based chunker remains available as an evaluation baseline. Tokenization runs locally and requires no OpenAI API key; the first use of an uncached encoding may require downloading vocabulary data. This workflow does not generate embeddings or index a vector database.
 
 ### Running Tests
 
@@ -135,9 +146,11 @@ python -m pytest -v
 python -m pytest tests/test_document_loader.py -v
 python -m pytest tests/test_normalizer.py -v
 python -m pytest tests/test_chunker.py -v
+python -m pytest tests/test_tokenizer.py -v
+python -m pytest tests/test_token_aware_chunker.py -v
 ```
 
-The suite defines 91 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, and 29 chunking cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
+The suite defines 119 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, and 23 token-aware chunking cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
 
 ### Code Quality Checks
 
@@ -212,7 +225,8 @@ SupportOps-RAG-Agent/
 │       ├── chunker.py
 │       ├── loader.py
 │       ├── models.py
-│       └── normalizer.py
+│       ├── normalizer.py
+│       └── tokenizer.py
 ├── tests/
 │   ├── conftest.py
 │   ├── test_chat.py
@@ -220,7 +234,9 @@ SupportOps-RAG-Agent/
 │   ├── test_chunker.py
 │   ├── test_document_loader.py
 │   ├── test_health.py
-│   └── test_normalizer.py
+│   ├── test_normalizer.py
+│   ├── test_token_aware_chunker.py
+│   └── test_tokenizer.py
 ├── .gitignore
 ├── LICENSE
 ├── PROGRESS.md
@@ -262,13 +278,18 @@ flowchart TD
     Text --> Trim[Remove outer blank lines]
     Trim --> ValidateAgain[Pydantic revalidation]
     ValidateAgain --> Normalized[New normalized Document objects]
-    Normalized --> Chunker[Explicit call to chunk_documents]
-    Chunker --> Windows[Character windows with overlap]
-    Windows --> ChunkModel[Pydantic Chunk validation and metadata]
+    Normalized --> Baseline[Character-based chunker]
+    Normalized --> Chunker[Token-aware chunker]
+    Chunker --> Tokenizer[Model-specific token counting]
+    Tokenizer --> Decision{Within token budget}
+    Decision -->|No| Shrink[Shrink character window or raise error]
+    Shrink --> Tokenizer
+    Decision -->|Yes| ChunkModel[Pydantic Chunk validation and metadata]
+    Baseline --> ChunkModel
     ChunkModel --> Output[List of Chunk objects]
 ```
 
-The loader, normalizer, and chunker are independently callable. This diagram shows manual composition, not an implemented pipeline or HTTP endpoint.
+The loader, normalizer, tokenizer, and both chunking strategies are independently callable. This diagram shows manual composition, not an implemented pipeline or HTTP endpoint.
 
 ### Document contract
 
@@ -327,6 +348,27 @@ For example, splitting `ABCDEFGHIJKLMNOPQRST` with size 8 and overlap 3 yields:
 | 3 | `PQRST` | 15 | 20 |
 
 For a document of length N, chunk size S, overlap O, and step D = S - O, the number of visited windows is K = 1 + ceil(max(0, N - S) / D) for nonempty input. The algorithm processes the sliced text of each window, not just one constant-time operation per window. Assuming bounded metadata and integer parameters, time and worst-case output space are O(K * min(S, N)); overlapping text increases both costs. Fixed settings yield linear scaling with document length. Chunking is a baseline, not a claim of optimal retrieval quality.
+
+### Tokenization and token-aware chunking contract
+
+| Function | Behavior |
+|---|---|
+| `get_encoding(model="text-embedding-3-small")` | Resolves a model-specific tiktoken encoding; unmapped model names raise `KeyError`. |
+| `count_tokens(text, model="text-embedding-3-small")` | Counts ordinary-text tokens using `encode_ordinary()`; empty text returns zero for a valid model mapping. |
+| `chunk_document_by_tokens(document, max_tokens=256, chunk_size=1000, chunk_overlap=100, model="text-embedding-3-small")` | Returns ordered chunks satisfying both the configured token budget and maximum character-window size. |
+| `chunk_documents_by_tokens(documents, ...)` | Reuses the single-document implementation and returns a flat list in input order; validates parameters and the model mapping even for an empty batch. |
+
+The default embedding-model tokenizer is `cl100k_base`. The `model` parameter controls encoding selection, not an API call or a guarantee of model availability. The implementation uses [tiktoken](https://github.com/openai/tiktoken) and treats special-token-like strings as ordinary text. See the [OpenAI token counting guide](https://developers.openai.com/cookbook/examples/how_to_count_tokens_with_tiktoken) for encoding details.
+
+The token-aware chunker starts with a bounded character window. If its independently encoded text exceeds `max_tokens`, the window is repeatedly halved until it fits. If a one-code-point window still exceeds the budget, the function raises `ValueError`. This conservative strategy does not search for a maximal feasible prefix; BPE token counts need not be monotonic as characters are added.
+
+For an accepted window of length L, actual overlap is `min(chunk_overlap, L // 2)` and the next step is `L - actual_overlap`. For positive L this step is always positive and no larger than L, guaranteeing progress and contiguous window coverage. Whitespace-only windows are omitted, while all non-whitespace positions are covered on successful completion. The loop stops when the accepted window reaches the end of the document.
+
+Character slicing avoids decoding incomplete token byte sequences and preserves the existing `Chunk` model, exact input-text offsets, metadata, and deterministic IDs. Both the original character-based and token-aware methods use the same identifier format; do not mix different chunking configurations in the same index without an explicit replacement or namespace strategy.
+
+`max_tokens` must be positive; `chunk_size` and `chunk_overlap` retain the baseline range constraints. These internal settings are type-annotated, not strictly runtime type-validated. The budget is a configured local text-token limit, not a check against the embedding API's model-specific maximum or total batch limits. Those checks belong at the embedding-provider boundary.
+
+Each shrink loop performs at most logarithmically many reductions in the initial character-window size. Repeated encoding can increase CPU work, especially with short accepted windows or large documents; actual throughput should be measured before further optimization. No embedding API calls occur during tokenization or chunking.
 
 ### Planned architecture
 
@@ -408,7 +450,7 @@ Invalid request data returns HTTP 422. The message length constraint counts char
 - [x] 1.1 — Synthetic knowledge base, Document model, loader, and loader tests.
 - [x] 1.2 — Conservative text normalization and normalization tests (no separate structure-aware parser).
 - [x] 1.3 — Character-based sliding-window chunking, Chunk model, metadata, and tests.
-- [ ] 1.4 — Tokenization and token-aware chunking.
+- [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests.
 - [ ] 1.5 — Embedding provider with controlled test doubles.
 - [ ] 1.6 — Persistent Chroma vector storage.
 - [ ] 1.7 — Ingestion pipeline, CLI, and repeatable indexing.
@@ -497,9 +539,11 @@ Use short-lived branches and pull requests into `dev`, then merge completed mile
 
 ## Current Limitations
 
-- No separate structure-aware parser, automated ingestion pipeline, token-aware chunking, embeddings, vector indexing, or retrieval yet.
+- No separate structure-aware parser, automated ingestion pipeline, embeddings, vector indexing, or retrieval yet.
 - Text normalization does not remove internal blank lines or perform format-specific structural analysis.
-- Character-based windows can split words, sentences, and grapheme clusters; no token budget is enforced yet.
+- Both chunking strategies may split words, sentences, and grapheme clusters. The token-aware strategy enforces its configured per-chunk token budget but does not guarantee maximal token utilization, optimal semantic boundaries, or the actual API model input limit.
+- Token-aware window reduction may tokenize the same text repeatedly; performance has not been benchmarked.
+- The tokenizer uses the model-to-encoding mapping, not live API model availability; tokenizer vocabulary data may need an initial download. The embedding provider must separately validate model limits and batch constraints.
 - Chunk identifiers are stable for repeated processing but are not content hashes. Duplicate document identifiers can cause collisions; stale chunk removal on re-indexing is not implemented.
 - Chunk offsets refer to the supplied document text, not raw file byte offsets. Numeric chunk settings are type-annotated and range-validated but not strictly runtime type-validated.
 - Documents are read entirely into memory; file-size limits and symlink deduplication are not implemented.
