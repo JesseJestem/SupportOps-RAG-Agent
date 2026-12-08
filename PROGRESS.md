@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.4 implemented. Next: Task 1.5 — Embedding Provider. Full-checkout verification remains pending.
+> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.5 implemented. Next: Task 1.6 — Chroma Vector Store. Full-checkout verification for Task 1.5 remains pending.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -117,7 +117,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 - [x] Source-code review of the normalizer, Document model, and tests.
 - [x] All 14 normalization cases passed in an isolated reproduction of the reviewed source and tests using Python 3.13.5, Pydantic 2.13.5, and pytest 9.0.2.
-- [x] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
+- [ ] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
 
 **Known limitations**
 
@@ -153,7 +153,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 - [x] Static source review of the chunker, Chunk model, optimized normalizer, and 29 new test cases.
 - [x] Previously recorded independent isolated checks on a manually reproduced implementation: 117,792 small-input chunking configurations passed, including coverage of non-whitespace characters, size bounds, metadata, stable IDs, offsets, and non-mutation. Additional invalid-parameter and normalization checks passed. Environment: Python 3.13.5 and Pydantic 2.13.5.
-- [x] Run the actual repository test suite (91 defined cases), Ruff, mypy, and `pip check` in the project environment. The isolated checks are not a substitute for the repository test suite.
+- [ ] Run the actual repository test suite (91 defined cases), Ruff, mypy, and `pip check` in the project environment. The isolated checks are not a substitute for the repository test suite.
 
 **Known limitations**
 
@@ -191,7 +191,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 - [x] Static source review of tokenizer, both token-aware chunking functions, parameter validation, dependency declaration, and 28 new test cases.
 - [x] Reviewed the progress and coverage invariants of the dynamic-overlap algorithm.
-- [x] Run the 28 new cases and the full 119-case pytest suite, Ruff, mypy, and `pip check` in the project environment. The review environment did not have tiktoken available and installation was unsuccessful; test execution was not verified in this review.
+- [x] Project-environment verification marked complete in the committed Task 1.4 progress log (28 new cases, full 119-case suite, Ruff, mypy, and `pip check`). The independent review did not execute these tests because tiktoken was unavailable.
 
 **Known limitations**
 
@@ -202,7 +202,48 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 - IDs do not encode the chunking strategy or model; duplicate IDs and stale chunks must be managed during indexing.
 - No embedding provider, Chroma storage, automated ingestion pipeline, or retrieval yet.
 
-**Next task:** Task 1.5 — Embedding Provider.
+**Next task at this milestone:** Task 1.5 — Embedding Provider.
+
+### 2026-12-08 — Task 1.5: Embedding Provider
+
+**Completed implementation**
+
+- Added the `openai` runtime dependency and independent `supportops.embeddings` package.
+- Defined the `EmbeddingProvider` protocol with read-only model/dimension properties and single-text and multi-text embedding methods.
+- Implemented the synchronous `OpenAIEmbeddingProvider` adapter using constructor injection of an OpenAI SDK client.
+- Selected `text-embedding-3-small` with 1536-dimensional output, an application input limit of 8191 tokens, and batch sizes from 1 to 32.
+- Validated every input before any API request; returned an empty list for empty input batches and passed valid text without modification.
+- Implemented sequential batching, including the final incomplete batch, and reused the batch method for single-text requests.
+- Validated response count, unique in-range indices, expected dimensions, and finite coordinates; restored input order using an index-to-vector mapping.
+- Translated SDK API errors into `EmbeddingRequestError` with exception chaining and raised `EmbeddingResponseError` for invalid returned embedding data.
+- Added a deterministic fake provider and mocked SDK tests covering contract compatibility, batching, input/response validation, and failures.
+- Added 29 defined test cases (3 provider contract and 26 OpenAI adapter cases), bringing the total to 148.
+- Integrated PR #12 into `dev` (commit `d01931e`) without changing API contracts.
+
+**Engineering decisions**
+
+- Depend on the provider protocol instead of coupling future orchestration to a specific SDK.
+- Inject a configured SDK client; keep credential handling, timeout settings, and retry configuration outside the adapter.
+- Use a conservative per-input token limit and bounded batches (at most 262,112 input tokens per full batch under the configured limits).
+- Preserve the mapping between source text and its embedding even if the API response arrives in a different order.
+- Fail the overall operation if any batch fails; previously completed remote requests are not rolled back.
+- Mock the SDK for unit tests and use a deterministic fake for contract checks rather than requiring a live API or credentials.
+
+**Verification**
+
+- [x] Static source review of the provider protocol, adapter, exceptions, tests, and dependency declaration at commit `d01931e`.
+- [ ] Confirm full-checkout `pip check`, Ruff, mypy, and all 148 defined pytest cases in the project environment. The independent review could not execute the full suite because the required project dependencies were unavailable.
+- [ ] Optional live API smoke test using synthetic data, explicitly configured timeout and retries, and an environment-supplied API key.
+
+**Known limitations and follow-ups**
+
+- Add the common `EmbeddingError` base class before pipeline integration; both existing exceptions currently inherit directly from `Exception`.
+- Only one real embedding model is supported. The adapter uses synchronous, sequential batch calls and relies on the injected client for timeouts and retries.
+- Strict runtime type checks for numeric settings and deeper malformed-response validation are deferred. Validate nonzero vector norms and model/dimension compatibility at the vector storage boundary.
+- SDK and other dependencies are not locked yet; verify compatible versions before release.
+- Embeddings are returned in memory. Chroma persistence, indexing, retrieval, and automated ingestion orchestration are not implemented yet.
+
+**Next task:** Task 1.6 — Chroma Vector Store.
 
 ### Stage 1 Checklist
 
@@ -210,7 +251,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 - [x] 1.2 — Conservative text normalization and normalization tests implemented.
 - [x] 1.3 — Character-based chunking, Chunk model, metadata propagation, and tests implemented.
 - [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests implemented.
-- [ ] 1.5 — Embedding provider and test doubles.
+- [x] 1.5 — Embedding provider protocol, OpenAI adapter, batching, validation, and test doubles implemented; follow-ups recorded above.
 - [ ] 1.6 — Chroma vector storage.
 - [ ] 1.7 — Ingestion pipeline and CLI.
 - [ ] 1.8 — Integration tests, documentation, and release verification.
