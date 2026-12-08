@@ -133,8 +133,13 @@ chunks = chunk_documents_by_tokens(
 )
 
 for chunk in chunks:
-    print(chunk.chunk_id, chunk.source, chunk.start_char, chunk.end_char,
-          count_tokens(chunk.content, model=model))
+    print(
+        chunk.chunk_id,
+        chunk.source,
+        chunk.start_char,
+        chunk.end_char,
+        count_tokens(chunk.content, model=model),
+    )
 ```
 
 Run this example in a Python session. The current sample knowledge base contains six documents. This example explicitly composes the loader, normalizer, and chunker in memory. None of these steps invokes the next automatically. Normalization returns new Document instances, and chunking preserves the input objects. Offsets refer to the normalized document text in this example. The original character-based chunker remains available as an evaluation baseline. Tokenization runs locally and requires no OpenAI API key; the first use of an uncached encoding may require downloading vocabulary data. This workflow does not generate embeddings or index a vector database.
