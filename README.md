@@ -4,8 +4,8 @@
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Status:** Stage 1 in progress — document loading, text normalization, character-based and token-aware chunking implemented on `dev`.
-> **Next milestone:** Embedding provider.
+> **Status:** Stage 1 in progress — document preparation and the OpenAI embedding provider implemented on `dev`.
+> **Next milestone:** Persistent Chroma vector storage.
 
 ## Overview
 
@@ -29,11 +29,15 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - Linear-time boundary trimming in the normalizer using indices and slicing.
 - Model-specific token counting with `tiktoken`, including literal treatment of special-token-like text.
 - Token-aware character slicing with dynamic window reduction, bounded overlap, exact character offsets, and configurable token limits.
-- 119 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, and 23 token-aware chunking cases).
+- Provider-independent `EmbeddingProvider` protocol and an injected OpenAI SDK adapter.
+- Synchronous single-text and batched embeddings using `text-embedding-3-small` (1536 dimensions).
+- Input validation before any API request, response index validation, order restoration, dimension and finite-value checks, and application-level error translation.
+- Deterministic fake provider and mocked SDK calls for embedding tests without API credentials.
+- 148 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, and 26 OpenAI adapter cases).
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
-The chat endpoint still returns a fixed response. Document loading, normalization, and chunking are independent components and are not yet connected to the API or an automated ingestion pipeline. Embeddings, vector indexing, retrieval, and LLM integration are planned.
+The chat endpoint still returns a fixed response. Document preparation and embedding generation are independently callable components, not yet connected through an automated ingestion pipeline or the HTTP API. Vector indexing, retrieval, and generative LLM integration are planned.
 
 ## Tech Stack
 
@@ -48,7 +52,7 @@ The chat endpoint still returns a fixed response. Document loading, normalizatio
 | Tokenization | tiktoken, model-specific BPE encodings | Implemented |
 | Testing | pytest, httpx2 | In use |
 | Code quality | Ruff, mypy | In use |
-| Embeddings | OpenAI Embeddings API | Planned |
+| Embeddings | OpenAI Python SDK, Embeddings API, typing.Protocol | Adapter implemented |
 | Vector database | Chroma | Planned |
 | LLM | OpenAI Responses API | Planned |
 | Containerization | Docker | Planned |
@@ -61,7 +65,7 @@ The chat endpoint still returns a fixed response. Document loading, normalizatio
 - Python 3.12 or higher; development uses Python 3.13 on Windows.
 - Git and pip.
 
-No API key or external database is required for the current implementation.
+No API key or external database is required to run the current HTTP application or automated tests. Live embedding generation requires a valid `OPENAI_API_KEY` and network access; the first use of an uncached tokenizer vocabulary may also require network access.
 
 ### Installation
 
@@ -144,6 +148,25 @@ for chunk in chunks:
 
 Run this example in a Python session. The current sample knowledge base contains six documents. This example explicitly composes the loader, normalizer, and chunker in memory. None of these steps invokes the next automatically. Normalization returns new Document instances, and chunking preserves the input objects. Offsets refer to the normalized document text in this example. The original character-based chunker remains available as an evaluation baseline. Tokenization runs locally and requires no OpenAI API key; the first use of an uncached encoding may require downloading vocabulary data. This workflow does not generate embeddings or index a vector database.
 
+### Generating Embeddings (Optional Live API Example)
+
+The embedding adapter can be used independently of FastAPI. Set `OPENAI_API_KEY` in your local environment before running this example. Do not hard-code or commit credentials. Live API calls may incur charges.
+
+```python
+from openai import OpenAI
+
+from supportops.embeddings.openai_provider import OpenAIEmbeddingProvider
+from supportops.embeddings.provider import EmbeddingProvider
+
+with OpenAI(timeout=30.0, max_retries=2) as client:
+    provider: EmbeddingProvider = OpenAIEmbeddingProvider(client, batch_size=32)
+    vectors = provider.embed_texts(["Reset password", "Refund policy"])
+    print(provider.model, provider.dimensions)
+    print(len(vectors), len(vectors[0]))
+```
+
+The example configures the SDK client explicitly; the adapter itself does not set timeout or retry policy. To embed prepared chunks, pass `[chunk.content for chunk in chunks]` to `embed_texts()` in the same order. The result is an ordered list of vectors, not persistent index records. This example has not been verified against the live API in the current review.
+
 ### Running Tests
 
 ```bash
@@ -153,9 +176,11 @@ python -m pytest tests/test_normalizer.py -v
 python -m pytest tests/test_chunker.py -v
 python -m pytest tests/test_tokenizer.py -v
 python -m pytest tests/test_token_aware_chunker.py -v
+python -m pytest tests/test_embedding_provider.py -v
+python -m pytest tests/test_openai_embedding_provider.py -v
 ```
 
-The suite defines 119 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, and 23 token-aware chunking cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
+The suite defines 148 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, and 26 OpenAI adapter cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
 
 ### Code Quality Checks
 
@@ -225,21 +250,28 @@ SupportOps-RAG-Agent/
 │   ├── services/
 │   │   ├── __init__.py
 │   │   └── chat.py
-│   └── ingestion/
+│   ├── ingestion/
+│   │   ├── __init__.py
+│   │   ├── chunker.py
+│   │   ├── loader.py
+│   │   ├── models.py
+│   │   ├── normalizer.py
+│   │   └── tokenizer.py
+│   └── embeddings/
 │       ├── __init__.py
-│       ├── chunker.py
-│       ├── loader.py
-│       ├── models.py
-│       ├── normalizer.py
-│       └── tokenizer.py
+│       ├── exceptions.py
+│       ├── openai_provider.py
+│       └── provider.py
 ├── tests/
 │   ├── conftest.py
 │   ├── test_chat.py
 │   ├── test_chat_service.py
 │   ├── test_chunker.py
 │   ├── test_document_loader.py
+│   ├── test_embedding_provider.py
 │   ├── test_health.py
 │   ├── test_normalizer.py
+│   ├── test_openai_embedding_provider.py
 │   ├── test_token_aware_chunker.py
 │   └── test_tokenizer.py
 ├── .gitignore
@@ -249,7 +281,7 @@ SupportOps-RAG-Agent/
 └── pyproject.toml
 ```
 
-The API layer handles HTTP contracts and routing. The service layer contains application logic. The ingestion package is independent of FastAPI and external AI services. Experiments are isolated from the application.
+The API layer handles HTTP contracts and routing. The service layer contains application logic. The ingestion package is independent of FastAPI and external AI services. The embeddings package defines a provider contract, an OpenAI adapter, and application-level exceptions. Experiments are isolated from the application.
 
 ## System Architecture
 
@@ -371,193 +403,42 @@ For an accepted window of length L, actual overlap is `min(chunk_overlap, L // 2
 
 Character slicing avoids decoding incomplete token byte sequences and preserves the existing `Chunk` model, exact input-text offsets, metadata, and deterministic IDs. Both the original character-based and token-aware methods use the same identifier format; do not mix different chunking configurations in the same index without an explicit replacement or namespace strategy.
 
-`max_tokens` must be positive; `chunk_size` and `chunk_overlap` retain the baseline range constraints. These internal settings are type-annotated, not strictly runtime type-validated. The budget is a configured local text-token limit, not a check against the embedding API's model-specific maximum or total batch limits. Those checks belong at the embedding-provider boundary.
+`max_tokens` must be positive; `chunk_size` and `chunk_overlap` retain the baseline range constraints. These internal settings are type-annotated, not strictly runtime type-validated. The budget is a configured local text-token limit, not a check against the embedding API's model-specific maximum or total batch limits. The OpenAI adapter enforces its own conservative per-input limit and batch-size limit at the provider boundary.
 
 Each shrink loop performs at most logarithmically many reductions in the initial character-window size. Repeated encoding can increase CPU work, especially with short accepted windows or large documents; actual throughput should be measured before further optimization. No embedding API calls occur during tokenization or chunking.
 
-### Planned architecture
+### Embedding provider architecture
 
 ```mermaid
 flowchart TD
-    Docs[Knowledge base] --> Loader[Document loader]
-    Loader --> Normalize[Text normalization]
-    Normalize --> Chunks[Token-aware chunking]
-    Chunks --> Embed[Embedding provider]
-    Embed --> DB[(Chroma)]
-    User[User] --> API[FastAPI]
-    API --> Agent[Agent orchestrator]
-    Agent <--> LLM[LLM client]
-    Agent --> Retrieval[Knowledge search]
-    Retrieval --> DB
-    DB --> Retrieval
-    Retrieval --> Agent
-    Agent --> Tools[Validated support tools]
-    Tools --> Confirm{Explicit user confirmation}
-    Confirm -->|Pending| Proposal[Pending action]
-    Confirm -->|Confirmed| Ticket[Mock ticket service]
-    Ticket --> Agent
-    Agent --> Answer[Answer and sources]
+    Caller[Caller or future ingestion pipeline] --> Port[EmbeddingProvider protocol]
+    Adapter[OpenAIEmbeddingProvider] -. implements .-> Port
+    Fake[FakeEmbeddingProvider in tests] -. implements .-> Port
+    Client[Injected OpenAI client] --> Adapter
+    Adapter --> Input[Validate all input texts]
+    Input --> Batch[Split into batches]
+    Batch --> SDK[OpenAI embeddings.create]
+    SDK --> Validate[Validate count, indices, dimensions and finite values]
+    Validate --> Ordered[Restore input order and concatenate vectors]
 ```
 
-This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is planned as a CLI independent of HTTP.
+The protocol is independent of the SDK and uses structural subtyping. The adapter receives its client through constructor injection, implements the protocol without explicit inheritance, and translates OpenAI API errors into application-level exceptions. The fake provider exists in tests only and does not model semantic similarity.
 
-## API Endpoints
+### Embedding provider contract
 
-| Method | Endpoint | Status |
-|---|---|---|
-| GET | `/health` | Implemented |
-| POST | `/chat` | Implemented (stub) |
-| POST | `/documents/ingest` | Planned; CLI first |
-| POST | `/tickets/confirm` | Planned |
-| GET | `/tickets/{id}` | Planned |
-
-### GET /health
-
-HTTP 200:
-
-```json
-{"status": "ok"}
-```
-
-This is a liveness check, not external-service readiness verification.
-
-### POST /chat
-
-```json
-{"message": "How can I reset my password?", "top_k": 5}
-```
-
-| Field | Type | Constraints |
-|---|---|---|
-| `message` | string | Required; 1–2000 characters after trimming |
-| `top_k` | integer | Default 5; strict integer, 1–20 |
-
-Current HTTP 200 response:
-
-```json
-{"answer": "Chat is not implemented yet.", "sources": []}
-```
-
-Invalid request data returns HTTP 422. The message length constraint counts characters, not tokens. The endpoint does not yet perform retrieval or call an LLM.
-
-## Development Roadmap
-
-### Stage 0 — Setup & Architecture (Implementation Complete)
-
-- [x] Project bootstrap, health endpoint, and dependency configuration.
-- [x] API contracts, strict validation, and automated tests.
-- [x] API routers, service layer, and dependency injection.
-- [x] Standalone concurrency experiment.
-- [x] Clean-environment verification (recorded in the existing project README).
-
-### Stage 1 — Document Ingestion (In Progress)
-
-- [x] 1.1 — Synthetic knowledge base, Document model, loader, and loader tests.
-- [x] 1.2 — Conservative text normalization and normalization tests (no separate structure-aware parser).
-- [x] 1.3 — Character-based sliding-window chunking, Chunk model, metadata, and tests.
-- [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests.
-- [ ] 1.5 — Embedding provider with controlled test doubles.
-- [ ] 1.6 — Persistent Chroma vector storage.
-- [ ] 1.7 — Ingestion pipeline, CLI, and repeatable indexing.
-- [ ] 1.8 — Integration tests, documentation, and release verification.
-
-### Stage 2 — Basic RAG
-
-- [ ] Vector similarity search and top-k retrieval.
-- [ ] Context construction and OpenAI Responses API integration.
-- [ ] Grounded answers, source references, and insufficient-context handling.
-- [ ] Retrieval and RAG integration tests.
-
-### Stage 3 — Agent & Tool Calling
-
-- [ ] Function calling and agent execution loop.
-- [ ] Knowledge search and mock ticket creation tools.
-- [ ] Validated arguments, explicit confirmation, state, and idempotency.
-- [ ] Tool failures, timeouts, and retries.
-
-### Stage 4 — Evaluation & Testing
-
-- [ ] Golden dataset and retrieval metrics.
-- [ ] Answer correctness, groundedness, source accuracy, and abstention.
-- [ ] Regression tests and reproducible evaluation report.
-
-### Stage 5 — Production Readiness
-
-- [ ] Configuration, secrets, structured logging, and error handling.
-- [ ] Timeouts, retries, security, and basic observability.
-- [ ] Docker, GitHub Actions, and reproducible deployment.
-
-### Stage 6 — Portfolio & Interview
-
-- [ ] Final architecture documentation and engineering trade-offs.
-- [ ] End-to-end demo and documented release.
-- [ ] Technical project walkthrough.
-
-See [PROGRESS.md](PROGRESS.md) for the development history.
-
-## Engineering Principles
-
-- Separation of concerns: API, application logic, ingestion, retrieval, LLM, and storage.
-- Testability: typed contracts, isolated unit tests, and controlled external dependencies.
-- Reliability: explicit failures, deterministic behavior, idempotent normalization, timeouts, and retries where appropriate.
-- Transparency: source traceability and abstention when evidence is insufficient.
-- Safety: validated tool arguments and explicit confirmation for side effects.
-- Simplicity: introduce abstractions only when they address a concrete problem.
-- Reproducibility: documented setup, indexing, and evaluation procedures.
-
-## Evaluation Strategy
-
-No RAG evaluation has been performed yet. Planned metrics:
-
-| Metric | Purpose |
+| Member | Behavior |
 |---|---|
-| Recall@K | Relevant retrieval coverage |
-| MRR | Rank of first relevant result |
-| Answer correctness | Factual accuracy |
-| Groundedness | Support from retrieved context |
-| Source accuracy | Correct source references |
-| Abstention accuracy | Insufficient-evidence behavior |
-| Tool success rate | Reliable execution |
-| Response latency | Application performance |
+| `model: str` | Read-only model identifier (`text-embedding-3-small` in the OpenAI adapter). |
+| `dimensions: int` | Read-only output dimension (1536 in the OpenAI adapter). |
+| `embed_text(text: str) -> list[float]` | Embeds one text using the batch method. |
+| `embed_texts(texts: list[str]) -> list[list[float]]` | Embeds texts in batches and returns vectors in input order. |
 
-## Git Workflow
-
-| Branch | Purpose |
+| Adapter configuration | Value |
 |---|---|
-| `main` | Stable milestones |
-| `dev` | Active development and integration |
-| `feature/*` | New functionality |
-| `experiment/*` | Isolated experiments |
-| `fix/*` | Bug fixes |
-| `refactor/*` | Code restructuring |
-
-Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main`. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
-
-## Security & Data
-
-- Knowledge-base documents and future mock tickets are fictional.
-- No real customer or proprietary employer data is used.
-- Secrets must never be committed to Git; future credentials will use environment configuration.
-- Resolved document paths must remain inside the configured knowledge-base root.
-- The current loader is intended for trusted local files, not arbitrary user uploads.
-- Future side-effecting actions require explicit confirmation and validated arguments.
-
-## Current Limitations
-
-- No separate structure-aware parser, automated ingestion pipeline, embeddings, vector indexing, or retrieval yet.
-- Text normalization does not remove internal blank lines or perform format-specific structural analysis.
-- Both chunking strategies may split words, sentences, and grapheme clusters. The token-aware strategy enforces its configured per-chunk token budget but does not guarantee maximal token utilization, optimal semantic boundaries, or the actual API model input limit.
-- Token-aware window reduction may tokenize the same text repeatedly; performance has not been benchmarked.
-- The tokenizer uses the model-to-encoding mapping, not live API model availability; tokenizer vocabulary data may need an initial download. The embedding provider must separately validate model limits and batch constraints.
-- Chunk identifiers are stable for repeated processing but are not content hashes. Duplicate document identifiers can cause collisions; stale chunk removal on re-indexing is not implemented.
-- Chunk offsets refer to the supplied document text, not raw file byte offsets. Numeric chunk settings are type-annotated and range-validated but not strictly runtime type-validated.
-- Documents are read entirely into memory; file-size limits and symlink deduplication are not implemented.
-- Chat returns a fixed response; ingestion is not connected to HTTP.
-- No agent loop, tool execution, or ticket persistence.
-- No authentication, authorization, production security controls, Docker, or CI/CD yet.
-- Dependency versions are not fully locked.
-- No retrieval or answer-quality evaluation yet.
-
-## License
-
-MIT License. See [LICENSE](LICENSE).
+| Model | `text-embedding-3-small` |
+| Dimensions | 1536 (model default, validated in responses) |
+| Maximum tokens per input | 8191 (conservative application limit) |
+| Batch size | 1–32; default 32 |
+| Maximum tokens per full batch | 262,112 under the per-input limit |
+| Encoding format | `float` |
+| Timeout and retries | Controlled by the injected SDK client |
