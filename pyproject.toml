@@ -16,7 +16,8 @@ dependencies = [
     "fastapi",
     "uvicorn[standard]",
     "pydantic>=2,<3",
-    "tiktoken"
+    "tiktoken",
+    "openai"
 ]
 
 # Development dependencies
