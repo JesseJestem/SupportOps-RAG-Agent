@@ -4,8 +4,8 @@
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Status:** Stage 1 in progress — document preparation and the OpenAI embedding provider implemented on `dev`.
-> **Next milestone:** Persistent Chroma vector storage.
+> **Status:** Stage 1 in progress — document preparation, OpenAI embedding provider, and local Chroma vector storage implemented on `dev`.
+> **Next milestone:** Automated ingestion pipeline and CLI.
 
 ## Overview
 
@@ -33,11 +33,15 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - Synchronous single-text and batched embeddings using `text-embedding-3-small` (1536 dimensions).
 - Input validation before any API request, response index validation, order restoration, dimension and finite-value checks, and application-level error translation.
 - Deterministic fake provider and mocked SDK calls for embedding tests without API credentials.
-- 148 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, and 26 OpenAI adapter cases).
+- Local Chroma 1.x vector store with explicit embeddings, cosine distance, persistent or ephemeral client injection, and collection-level model/dimension compatibility checks.
+- Validated upsert, vector queries with optional category filtering, record counts, document-scoped ID lookup, and deletion by chunk ID.
+- Typed `SearchHit` results with finite distances and reconstructed, validated `Chunk` objects.
+- Shared `EmbeddingError` base class for request and response failures.
+- 200 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, 26 OpenAI adapter, and 52 storage/model cases).
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
-The chat endpoint still returns a fixed response. Document preparation and embedding generation are independently callable components, not yet connected through an automated ingestion pipeline or the HTTP API. Vector indexing, retrieval, and generative LLM integration are planned.
+The chat endpoint still returns a fixed response. Document preparation, embedding generation, and vector storage are independently callable components. Low-level vector search is implemented; automated ingestion, query-text retrieval orchestration, and generative LLM integration remain planned.
 
 ## Tech Stack
 
@@ -53,7 +57,7 @@ The chat endpoint still returns a fixed response. Document preparation and embed
 | Testing | pytest, httpx2 | In use |
 | Code quality | Ruff, mypy | In use |
 | Embeddings | OpenAI Python SDK, Embeddings API, typing.Protocol | Adapter implemented |
-| Vector database | Chroma | Planned |
+| Vector database | Chroma (`chromadb>=1.0,<2`), HNSW configuration, cosine distance | Storage adapter implemented |
 | LLM | OpenAI Responses API | Planned |
 | Containerization | Docker | Planned |
 | CI/CD | GitHub Actions | Planned |
@@ -167,6 +171,48 @@ with OpenAI(timeout=30.0, max_retries=2) as client:
 
 The example configures the SDK client explicitly; the adapter itself does not set timeout or retry policy. To embed prepared chunks, pass `[chunk.content for chunk in chunks]` to `embed_texts()` in the same order. The result is an ordered list of vectors, not persistent index records. This example has not been verified against the live API in the current review.
 
+### Local Vector Storage (No API Key Required)
+
+Use synthetic vectors to exercise the storage contract without network calls to an embedding provider. The following example uses a temporary directory and a distinct three-dimensional test collection; do not mix these vectors with a real embedding model's collection.
+
+```python
+from tempfile import TemporaryDirectory
+
+import chromadb
+
+from supportops.ingestion.models import Chunk
+from supportops.storage.chroma_store import ChromaVectorStore
+
+with TemporaryDirectory() as path:
+    client = chromadb.PersistentClient(path=path)
+    store = ChromaVectorStore(
+        client=client,
+        embedding_model="synthetic-demo",
+        dimensions=3,
+        collection_name="supportops_demo",
+    )
+    content = "Refund policy"
+    chunk = Chunk(
+        chunk_id="billing/refund.md::0",
+        document_id="billing/refund.md",
+        title="Refund Policy",
+        source="billing/refund.md",
+        category="billing",
+        file_type="md",
+        content=content,
+        chunk_index=0,
+        start_char=0,
+        end_char=len(content),
+    )
+    store.upsert([chunk], [[1.0, 0.0, 0.0]])
+    hits = store.query([1.0, 0.0, 0.0], top_k=1, category="billing")
+    for hit in hits:
+        print(hit.chunk.source, hit.distance, hit.chunk.content)
+    print(store.count())
+```
+
+For an actual knowledge-base collection, use `chromadb.PersistentClient(path=".chroma")`, initialize `ChromaVectorStore` with `provider.model` and `provider.dimensions`, and pass chunks together with the ordered vectors produced by `provider.embed_texts([chunk.content for chunk in chunks])`. A live provider call requires credentials and may incur charges. The store does not generate vectors itself. Use the same model for query embeddings. The local `.chroma/` directory is excluded from Git. These examples describe manual composition, not an implemented CLI; they have not been independently executed in the current review. On Windows, a temporary persistent directory may require client resources to be released before cleanup; an ephemeral client is an alternative for a disposable demo.
+
 ### Running Tests
 
 ```bash
@@ -178,9 +224,10 @@ python -m pytest tests/test_tokenizer.py -v
 python -m pytest tests/test_token_aware_chunker.py -v
 python -m pytest tests/test_embedding_provider.py -v
 python -m pytest tests/test_openai_embedding_provider.py -v
+python -m pytest tests/test_chroma_store.py -v
 ```
 
-The suite defines 148 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, and 26 OpenAI adapter cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
+The suite defines 200 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, 26 OpenAI adapter cases, and 52 storage/model cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. The persistent test reopens clients within the same process; a fresh-process restart test is deferred. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
 
 ### Code Quality Checks
 
@@ -257,15 +304,20 @@ SupportOps-RAG-Agent/
 │   │   ├── models.py
 │   │   ├── normalizer.py
 │   │   └── tokenizer.py
-│   └── embeddings/
+│   ├── embeddings/
+│   │   ├── __init__.py
+│   │   ├── exceptions.py
+│   │   ├── openai_provider.py
+│   │   └── provider.py
+│   └── storage/
 │       ├── __init__.py
-│       ├── exceptions.py
-│       ├── openai_provider.py
-│       └── provider.py
+│       ├── chroma_store.py
+│       └── models.py
 ├── tests/
 │   ├── conftest.py
 │   ├── test_chat.py
 │   ├── test_chat_service.py
+│   ├── test_chroma_store.py
 │   ├── test_chunker.py
 │   ├── test_document_loader.py
 │   ├── test_embedding_provider.py
@@ -281,7 +333,7 @@ SupportOps-RAG-Agent/
 └── pyproject.toml
 ```
 
-The API layer handles HTTP contracts and routing. The service layer contains application logic. The ingestion package is independent of FastAPI and external AI services. The embeddings package defines a provider contract, an OpenAI adapter, and application-level exceptions. Experiments are isolated from the application.
+The API layer handles HTTP contracts and routing. The service layer contains application logic. The ingestion package is independent of FastAPI and external AI services. The embeddings package defines a provider contract, an OpenAI adapter, and application-level exceptions. The storage package wraps Chroma and defines typed search hits; it does not depend on OpenAI or FastAPI. Experiments are isolated from the application.
 
 ## System Architecture
 
@@ -442,3 +494,238 @@ The protocol is independent of the SDK and uses structural subtyping. The adapte
 | Maximum tokens per full batch | 262,112 under the per-input limit |
 | Encoding format | `float` |
 | Timeout and retries | Controlled by the injected SDK client |
+
+All input texts are checked for nonblank content and the configured model-specific token limit before the first API call. Invalid inputs and batch-size ranges raise `ValueError`. Empty batches return an empty list without contacting OpenAI. Accepted text is passed unchanged; truncation belongs to the chunker.
+
+For each API response, the adapter validates the number of returned vectors, index range and uniqueness, expected dimensionality, and finite coordinates. It uses an index-to-vector mapping to restore the input order. Validation takes O(B * D) time for B vectors of dimension D, with O(B) auxiliary mapping space excluding vector data. A failed batch raises an exception rather than returning a partial list. Previously completed remote requests may still incur costs.
+
+`EmbeddingRequestError` wraps SDK `APIError` exceptions using exception chaining. `EmbeddingResponseError` identifies invalid embedding data detected by the adapter. Both inherit from the shared `EmbeddingError` base. The adapter assumes the SDK supplies typed response objects; deeper schema validation is deferred, and the vector store rejects zero vectors before indexing or querying. See the [OpenAI embeddings guide](https://developers.openai.com/api/docs/guides/embeddings) and [Python SDK](https://github.com/openai/openai-python).
+
+### Current vector storage architecture
+
+```mermaid
+flowchart TD
+    Chunks[Prepared chunks] --> Store[ChromaVectorStore]
+    Vectors[Ordered embeddings] --> Store
+    Client[Injected Chroma client] --> Store
+    Store --> Validate[Validate IDs, counts, dimensions and vectors]
+    Validate --> Map[Map IDs, documents, embeddings and metadata]
+    Map --> Collection[(Chroma cosine collection)]
+    Query[Compatible query embedding] --> Store
+    Store --> Search[Vector query with optional category filter]
+    Search --> Collection
+    Collection --> Rebuild[Reconstruct and validate Chunk]
+    Rebuild --> Hits[Ordered SearchHit results]
+```
+
+The store accepts a `ClientAPI` instance. The caller can choose a local persistent or ephemeral client. The default collection is `supportops_knowledge_base`. The constructor creates or opens it with `embedding_function=None`, HNSW cosine configuration, and metadata keys `embedding_model` and `dimensions`. On reopening it checks those actual stored metadata values and the distance metric, rather than assuming the requested settings were applied. Model identity is a caller-supplied compatibility contract, not a property inferable from vector coordinates.
+
+### Vector store contract
+
+| Member | Behavior |
+|---|---|
+| `upsert(chunks, embeddings) -> None` | Inserts or updates records by stable chunk ID; validates input counts, duplicate IDs, vector dimensions, finite values, and nonzero vectors before writing. Both empty lists are a no-op. |
+| `count() -> int` | Returns the number of collection records. |
+| `query(embedding, top_k=5, category=None) -> list[SearchHit]` | Searches by a supplied vector using cosine distance and optional exact category metadata filter. Validates a positive integer top-k and vector; returns no hits for an empty collection. |
+| `get_chunk_ids(document_id) -> list[str]` | Retrieves IDs via parent document metadata; order is not guaranteed. |
+| `delete_chunks(chunk_ids) -> None` | Deletes selected IDs; an empty list is a no-op. |
+
+Each record stores `chunk_id` as its Chroma ID, `content` as document text, a supplied embedding, and the eight metadata fields `document_id`, `title`, `source`, `category`, `file_type`, `chunk_index`, `start_char`, and `end_char`. A query retrieves document text, metadata, and distances. The adapter verifies the single-query response shape, uses `zip(..., strict=True)` to detect misaligned result lengths, reconstructs each `Chunk` through Pydantic, and returns `SearchHit(chunk: Chunk, distance: FiniteFloat)` in Chroma's returned order.
+
+Cosine distance is `1 - cosine_similarity`: smaller is closer; it is not a probability or calibrated confidence. Floating-point comparisons in tests use tolerances. Local Chroma uses HNSW approximate nearest-neighbor indexing with buffering for recent records. The small ranking fixtures verify basic retrieval behavior, not ANN recall or performance at scale.
+
+Repeated upsert of the same IDs replaces those records without duplicates, but does not remove stale IDs when a document becomes shorter or disappears. The future pipeline must handle document lifecycle, model changes, and write-batch limits. Model changes require a new compatible collection and re-embedding rather than mixing vector spaces. Validation before the write does not guarantee atomicity across multiple storage calls or external API operations. See the [Chroma collections guide](https://cookbook.chromadb.dev/core/collections/), [configuration](https://cookbook.chromadb.dev/core/configuration/), and [system constraints](https://cookbook.chromadb.dev/core/system_constraints/).
+
+### Planned architecture
+
+```mermaid
+flowchart TD
+    Docs[Knowledge base] --> Loader[Document loader]
+    Loader --> Normalize[Text normalization]
+    Normalize --> Chunks[Token-aware chunking]
+    Chunks --> Embed[Embedding provider]
+    Embed --> DB[(Chroma)]
+    User[User] --> API[FastAPI]
+    API --> Agent[Agent orchestrator]
+    Agent <--> LLM[LLM client]
+    Agent --> Retrieval[Knowledge search]
+    Retrieval --> DB
+    DB --> Retrieval
+    Retrieval --> Agent
+    Agent --> Tools[Validated support tools]
+    Tools --> Confirm{Explicit user confirmation}
+    Confirm -->|Pending| Proposal[Pending action]
+    Confirm -->|Confirmed| Ticket[Mock ticket service]
+    Ticket --> Agent
+    Agent --> Answer[Answer and sources]
+```
+
+This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is planned as a CLI independent of HTTP.
+
+## API Endpoints
+
+| Method | Endpoint | Status |
+|---|---|---|
+| GET | `/health` | Implemented |
+| POST | `/chat` | Implemented (stub) |
+| POST | `/documents/ingest` | Planned; CLI first |
+| POST | `/tickets/confirm` | Planned |
+| GET | `/tickets/{id}` | Planned |
+
+### GET /health
+
+HTTP 200:
+
+```json
+{"status": "ok"}
+```
+
+This is a liveness check, not external-service readiness verification.
+
+### POST /chat
+
+```json
+{"message": "How can I reset my password?", "top_k": 5}
+```
+
+| Field | Type | Constraints |
+|---|---|---|
+| `message` | string | Required; 1–2000 characters after trimming |
+| `top_k` | integer | Default 5; strict integer, 1–20 |
+
+Current HTTP 200 response:
+
+```json
+{"answer": "Chat is not implemented yet.", "sources": []}
+```
+
+Invalid request data returns HTTP 422. The message length constraint counts characters, not tokens. The endpoint does not yet perform retrieval or call an LLM.
+
+## Development Roadmap
+
+### Stage 0 — Setup & Architecture (Implementation Complete)
+
+- [x] Project bootstrap, health endpoint, and dependency configuration.
+- [x] API contracts, strict validation, and automated tests.
+- [x] API routers, service layer, and dependency injection.
+- [x] Standalone concurrency experiment.
+- [x] Clean-environment verification (recorded in the existing project README).
+
+### Stage 1 — Document Ingestion (In Progress)
+
+- [x] 1.1 — Synthetic knowledge base, Document model, loader, and loader tests.
+- [x] 1.2 — Conservative text normalization and normalization tests (no separate structure-aware parser).
+- [x] 1.3 — Character-based sliding-window chunking, Chunk model, metadata, and tests.
+- [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests.
+- [x] 1.5 — Embedding provider protocol, OpenAI adapter, batching, validation, and controlled test doubles (implementation reviewed).
+- [x] 1.6 — Chroma vector storage, low-level vector queries, filtering, deletion, and storage tests (implementation reviewed).
+- [ ] 1.7 — Ingestion pipeline, CLI, and repeatable indexing.
+- [ ] 1.8 — Integration tests, documentation, and release verification.
+
+### Stage 2 — Basic RAG
+
+- [ ] Query-text embedding and top-k retrieval service using the existing vector store.
+- [ ] Context construction and OpenAI Responses API integration.
+- [ ] Grounded answers, source references, and insufficient-context handling.
+- [ ] Retrieval and RAG integration tests.
+
+### Stage 3 — Agent & Tool Calling
+
+- [ ] Function calling and agent execution loop.
+- [ ] Knowledge search and mock ticket creation tools.
+- [ ] Validated arguments, explicit confirmation, state, and idempotency.
+- [ ] Tool failures, timeouts, and retries.
+
+### Stage 4 — Evaluation & Testing
+
+- [ ] Golden dataset and retrieval metrics.
+- [ ] Answer correctness, groundedness, source accuracy, and abstention.
+- [ ] Regression tests and reproducible evaluation report.
+
+### Stage 5 — Production Readiness
+
+- [ ] Configuration, secrets, structured logging, and error handling.
+- [ ] Timeouts, retries, security, and basic observability.
+- [ ] Docker, GitHub Actions, and reproducible deployment.
+
+### Stage 6 — Portfolio & Interview
+
+- [ ] Final architecture documentation and engineering trade-offs.
+- [ ] End-to-end demo and documented release.
+- [ ] Technical project walkthrough.
+
+See [PROGRESS.md](PROGRESS.md) for the development history.
+
+## Engineering Principles
+
+- Separation of concerns: API, application logic, ingestion, retrieval, LLM, and storage.
+- Testability: typed contracts, isolated unit tests, and controlled external dependencies.
+- Reliability: explicit failures, deterministic behavior, idempotent normalization, timeouts, and retries where appropriate.
+- Transparency: source traceability and abstention when evidence is insufficient.
+- Safety: validated tool arguments and explicit confirmation for side effects.
+- Simplicity: introduce abstractions only when they address a concrete problem.
+- Reproducibility: documented setup, indexing, and evaluation procedures.
+
+## Evaluation Strategy
+
+No RAG evaluation has been performed yet. Planned metrics:
+
+| Metric | Purpose |
+|---|---|
+| Recall@K | Relevant retrieval coverage |
+| MRR | Rank of first relevant result |
+| Answer correctness | Factual accuracy |
+| Groundedness | Support from retrieved context |
+| Source accuracy | Correct source references |
+| Abstention accuracy | Insufficient-evidence behavior |
+| Tool success rate | Reliable execution |
+| Response latency | Application performance |
+
+## Git Workflow
+
+| Branch | Purpose |
+|---|---|
+| `main` | Stable milestones |
+| `dev` | Active development and integration |
+| `feature/*` | New functionality |
+| `experiment/*` | Isolated experiments |
+| `fix/*` | Bug fixes |
+| `refactor/*` | Code restructuring |
+
+Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main`. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
+
+## Security & Data
+
+- Knowledge-base documents and future mock tickets are fictional.
+- No real customer or proprietary employer data is used.
+- Secrets must never be committed to Git. Live OpenAI calls use environment configuration (`OPENAI_API_KEY`); the adapter receives an already configured client.
+- Resolved document paths must remain inside the configured knowledge-base root.
+- The current loader is intended for trusted local files, not arbitrary user uploads.
+- The local `.chroma/` database directory is excluded from Git. Stored text and metadata remain local unless deliberately sent to a provider.
+- Future side-effecting actions require explicit confirmation and validated arguments.
+
+## Current Limitations
+
+- No separate structure-aware parser, automated ingestion pipeline, or query-text retrieval service yet; low-level vector indexing and query are implemented.
+- Text normalization does not remove internal blank lines or perform format-specific structural analysis.
+- Both chunking strategies may split words, sentences, and grapheme clusters. The token-aware strategy enforces its configured per-chunk token budget but does not guarantee maximal token utilization, optimal semantic boundaries, or the actual API model input limit.
+- Token-aware window reduction may tokenize the same text repeatedly; performance has not been benchmarked.
+- The tokenizer uses the model-to-encoding mapping, not live API model availability; tokenizer vocabulary data may need an initial download. The OpenAI adapter separately enforces its conservative per-input token limit and batch constraints.
+- Chunk identifiers are stable for repeated processing but are not content hashes. Duplicate document identifiers can cause collisions; stale chunk removal on re-indexing is not implemented.
+- Chunk offsets refer to the supplied document text, not raw file byte offsets. Numeric chunk settings are type-annotated and range-validated but not strictly runtime type-validated.
+- Documents are read entirely into memory; file-size limits and symlink deduplication are not implemented.
+- Only one real embedding model is supported; requests are synchronous and sequential by batch. Live API operation has not been verified in this review.
+- The adapter relies on caller-configured timeout/retry settings. The common embedding exception base is implemented; stricter runtime parameter typing and stronger malformed-response checks remain follow-ups.
+- Embedding vectors can now be explicitly persisted through ChromaVectorStore. The adapter validates collection model metadata, dimensions, metric, and nonzero finite input vectors; caller-side provider compatibility must still be enforced by orchestration.
+- Storage upsert currently submits one write batch; large imports must respect Chroma client batch limits. Multi-operation atomicity, concurrent writers, and crash recovery are not implemented.
+- Persistent tests reopen the database within the same process; fresh-process persistence and ANN recall/performance require additional integration tests. Ephemeral test collections have unique names but are not explicitly deleted after every test.
+- Extremely small or large finite Python floats can underflow or overflow when converted to the database vector representation; stronger numeric-range validation can be added if supporting arbitrary external vectors.
+- Chat returns a fixed response; ingestion is not connected to HTTP.
+- No agent loop, tool execution, or ticket persistence.
+- No authentication, authorization, production security controls, Docker, or CI/CD yet.
+- Dependency versions are not fully locked.
+- No retrieval or answer-quality evaluation yet.
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
