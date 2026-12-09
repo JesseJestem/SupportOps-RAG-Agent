@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.5 implemented. Next: Task 1.6 — Chroma Vector Store. Full-checkout verification for Task 1.5 remains pending.
+> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.6 implemented. Next: Task 1.7 — Ingestion Pipeline. Full-checkout verification remains pending in the independent review.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -237,13 +237,54 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 **Known limitations and follow-ups**
 
-- Add the common `EmbeddingError` base class before pipeline integration; both existing exceptions currently inherit directly from `Exception`.
+- At this milestone both exceptions inherited directly from `Exception`. Task 1.6 resolved this follow-up by introducing the common `EmbeddingError` base.
 - Only one real embedding model is supported. The adapter uses synchronous, sequential batch calls and relies on the injected client for timeouts and retries.
 - Strict runtime type checks for numeric settings and deeper malformed-response validation are deferred. Validate nonzero vector norms and model/dimension compatibility at the vector storage boundary.
 - SDK and other dependencies are not locked yet; verify compatible versions before release.
 - Embeddings are returned in memory. Chroma persistence, indexing, retrieval, and automated ingestion orchestration are not implemented yet.
 
-**Next task:** Task 1.6 — Chroma Vector Store.
+**Next task at this milestone:** Task 1.6 — Chroma Vector Store.
+
+### 2026-12-09 — Task 1.6: Chroma Vector Store
+
+**Completed implementation**
+
+- Added `chromadb>=1.0,<2` and excluded `.chroma/` from Git.
+- Introduced the independent `supportops.storage` package, `ChromaVectorStore`, and Pydantic `SearchHit` with `FiniteFloat` distance.
+- Injected `ClientAPI` to support local ephemeral or persistent clients; created or opened `supportops_knowledge_base` with explicit embeddings and HNSW cosine configuration.
+- Stored and verified collection metadata (`embedding_model`, `dimensions`) and the actual cosine distance metric; rejected invalid constructor settings and incompatible existing collections.
+- Implemented `upsert`, `count`, `query`, `get_chunk_ids`, and `delete_chunks`.
+- Validated input counts, duplicate chunk IDs, dimensions, finite coordinates and nonzero vectors before calling upsert. Mapped text, IDs, embeddings and eight metadata fields without losing their positional correspondence.
+- Implemented vector search with a positive top-k, optional category filter, empty-collection handling and finite distances; validated nested query-response shapes, enforced equal lengths with strict zip, and reconstructed typed Chunk objects.
+- Added document-scoped chunk ID lookup and deletion by explicit IDs, including an empty-delete no-op.
+- Added the shared `EmbeddingError` base class, resolving the Task 1.5 follow-up.
+- Added 52 defined storage/model test cases, including local Chroma CRUD, compatibility checks, validation, distance ranking, metadata filters, same-process persistent reopen, and corrupted record handling. Total defined suite: 200 cases.
+- Integrated PR #13 into `dev` (commit `33fe236`) without changing the HTTP API contract. `dev` is ahead of `main` by 14 commits and behind by zero at this checkpoint.
+
+**Engineering decisions**
+
+- Keep vector storage separate from embedding generation and API routing; inject the Chroma client instead of creating global storage.
+- Use explicit vectors and disable the automatic embedding function; never assume equal vector dimensions imply equal embedding spaces.
+- Retain stable chunk IDs and use upsert for repeatable writes, with document-scoped ID lookup for later stale-record cleanup.
+- Validate stored records at the application boundary and preserve Chroma's distance values and result order.
+- Use actual local Chroma with synthetic three-dimensional vectors in storage tests instead of paid external embedding requests.
+
+**Verification**
+
+- [x] Static review of storage code, SearchHit model, exception hierarchy, dependency declaration, ignore rules, and all 52 defined storage/model test cases at `33fe236`.
+- [ ] Confirm the 52 storage/model cases, full 200-case pytest suite, Ruff, mypy, and `pip check` locally. The independent review environment did not have Chroma or tiktoken installed, so execution was not verified.
+- [ ] Verify persistence in a fresh process and complete end-to-end ingestion integration in the upcoming tasks.
+
+**Known limitations and follow-ups**
+
+- Upsert sends a single Chroma write batch; large imports must respect the client's maximum batch size. No atomic multi-step update, crash recovery, or concurrent-writer strategy yet.
+- Repeated upsert does not remove stale chunks. The pipeline must manage deleted or changed documents and embedding-model compatibility; raw vectors cannot prove their model of origin.
+- The persistence test reopens the same path in the same process; it does not establish durability across a process restart. Small synthetic ranking fixtures do not measure HNSW recall or latency at scale.
+- Unique ephemeral collection names isolate test records, but explicit cleanup would reduce accumulation in longer test sessions.
+- Arbitrary vectors near floating-point representation limits may require additional range/norm validation beyond finite and nonzero checks.
+- A query-text retrieval service, automatic ingestion, CLI, and generative LLM integration remain planned.
+
+**Next task:** Task 1.7 — Ingestion Pipeline and CLI.
 
 ### Stage 1 Checklist
 
@@ -252,7 +293,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 - [x] 1.3 — Character-based chunking, Chunk model, metadata propagation, and tests implemented.
 - [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests implemented.
 - [x] 1.5 — Embedding provider protocol, OpenAI adapter, batching, validation, and test doubles implemented; follow-ups recorded above.
-- [ ] 1.6 — Chroma vector storage.
+- [x] 1.6 — Chroma vector storage, similarity queries, filtering, deletion, and tests implemented; runtime verification pending.
 - [ ] 1.7 — Ingestion pipeline and CLI.
 - [ ] 1.8 — Integration tests, documentation, and release verification.
 
