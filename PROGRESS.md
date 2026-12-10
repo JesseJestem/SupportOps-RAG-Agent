@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 0 implementation complete. Stage 1 is next.
+> Current milestone: Stage 1 — Document Ingestion, version `0.2.0`. Implementation and local release verification complete. Next: Stage 2 — Basic RAG. Publication follows the milestone merge and annotated Git tag.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -53,46 +53,335 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 ### 2026-12-01 — Stage 0 Milestone
 
-**Implemented**
+- Completed the installable package, modular API, typed contracts, dependency injection, and 28 automated test cases.
+- Added linting, formatting, static type checking, and concurrency experiment documentation.
+- Integrated Stage 0 into `main`.
+- Clean-environment verification is marked complete in the existing README; the `v0.1.0` release tag should be confirmed separately.
 
-- Installable Python package and modular FastAPI application.
-- Typed API contracts, input validation, and response serialization.
-- API and service layer separation with dependency injection.
-- Unit and API integration test suite containing 28 cases.
-- Automated linting, formatting, and static type checking configuration.
-- Reproducible concurrency experiment and benchmark instructions.
-- Updated project documentation and roadmap.
+## Stage 1 — Document Ingestion
 
-**Verification before release**
+### 2026-12-02 — Task 1.1: Knowledge Base & Document Loader
 
-- [ ] Install the project and development dependencies in a fresh virtual environment.
-- [ ] Run `pip check`, Ruff, mypy, and pytest.
-- [ ] Verify application startup and the `/health` and `/chat` endpoints.
-- [ ] Merge `dev` into `main` and tag the Stage 0 milestone as `v0.1.0`.
+**Completed implementation**
 
-**Current limitations**
+- Created six fictional Markdown and TXT support documents covering account security, billing, subscription limits, login troubleshooting, and API errors.
+- Added an independent `supportops.ingestion` package.
+- Implemented a typed Pydantic `Document` model with metadata and nonblank content validation.
+- Implemented `load_document()` and `load_documents()` with explicit UTF-8 decoding, recursive traversal, supported-format filtering, and deterministic sorting.
+- Used knowledge-base-relative POSIX paths for stable document identifiers and source references.
+- Derived titles from filenames and categories from the first relative directory, with a `general` fallback.
+- Added resolved-path containment validation and fail-fast behavior for invalid supported documents.
+- Added 20 parametrized and standalone document-loading test cases using `pytest` and `tmp_path`, bringing the defined suite to 48 cases.
+- Integrated the implementation into `dev` without adding new runtime dependencies or changing API contracts.
 
-- Chat responses are placeholders; no retrieval or LLM integration is implemented.
-- Document ingestion, embeddings, vector storage, and tool calling are planned for subsequent stages.
-- Docker, CI/CD, and production security controls are not implemented yet.
+**Engineering decisions**
 
-## Stage 1 — Document Ingestion (Next)
+- Keep filesystem loading independent of FastAPI and external AI providers.
+- Preserve decoded content and Markdown structure for subsequent parsing and normalization.
+- Use synchronous file I/O for the initial offline ingestion workflow.
+- Reject invalid supported documents instead of silently indexing incomplete data.
+- Skip unsupported formats during recursive discovery.
 
-- [ ] Create a fictional SaaS support knowledge base in Markdown and TXT.
-- [ ] Implement document loading, normalization, and metadata extraction.
-- [ ] Implement chunking and token-aware text processing.
-- [ ] Integrate an embedding provider and Chroma vector storage.
-- [ ] Add unit and integration tests for the ingestion pipeline.
-- [ ] Document setup, indexing procedures, and design decisions.
+**Verification**
+
+- [x] Source-code review of document model, loader, tests, and synthetic documents.
+- [x] Confirm current-checkout `pip check`, Ruff, mypy, and pytest results (recorded in the repository progress log).
+
+**Known limitations**
+
+- The loader reads complete files into memory and is designed for trusted local documents.
+- Symlink deduplication and stronger model-level source invariants are deferred.
+- At this milestone, parsing, normalization, chunking, embeddings, vector storage, and retrieval were not implemented yet.
+
+### 2026-12-04 — Task 1.2: Parsing & Text Normalization
+
+**Completed implementation**
+
+- Added `supportops.ingestion.normalizer` with typed `normalize_text()` and `normalize_document()` functions.
+- Converted CRLF and CR line endings to LF and applied Unicode NFC normalization using the standard library.
+- Removed leading and trailing blank lines while preserving internal blank lines, indentation, tabs, significant trailing spaces, and Markdown formatting.
+- Rejected empty and whitespace-only text with `ValueError`.
+- Preserved all Document metadata and created new validated instances using `model_dump()` and `Document.model_validate()` without mutating the original document.
+- Added 14 automated normalization test cases, bringing the defined suite to 62 cases.
+- Integrated the changes into `dev` (commit `016440f`) without modifying the loader, API contracts, or runtime dependencies.
+
+**Engineering decisions**
+
+- Use conservative NFC normalization instead of NFKC to avoid changing compatibility characters.
+- Keep text normalization deterministic, idempotent, and free from filesystem and network side effects.
+- Keep the loader and normalizer independent until the ingestion pipeline is implemented.
+- Preserve Markdown structure for later chunking rather than introduce a dedicated parser prematurely.
+- Revalidate normalized documents instead of using unvalidated Pydantic model updates.
+
+**Verification**
+
+- [x] Source-code review of the normalizer, Document model, and tests.
+- [x] All 14 normalization cases passed in an isolated reproduction of the reviewed source and tests using Python 3.13.5, Pydantic 2.13.5, and pytest 9.0.2.
+- [x] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
+
+**Known limitations**
+
+- At this milestone, repeated `list.pop(0)` could introduce quadratic complexity for documents with many leading blank lines. This was addressed in Task 1.3.
+- A separate structure-aware parser is not implemented. The normalizer intentionally preserves document structure rather than extracting an abstract syntax tree.
+- At this milestone, the loader and normalizer were not connected through an automated ingestion pipeline. Chunking, tokenization, embeddings, vector storage, and retrieval were still planned.
+
+**Next task at this milestone:** Task 1.3 — Text Chunking.
+
+### 2026-12-05 — Task 1.3: Text Chunking
+
+**Completed implementation**
+
+- Added `Chunk`, a typed Pydantic model containing parent document metadata, nonblank content, stable identifiers, sequential indices, and character offsets.
+- Added strict nonnegative integer constraints and cross-field validation for ordered offsets and content length.
+- Implemented `chunk_document()` and `chunk_documents()` in `supportops.ingestion.chunker` using character-based sliding windows (defaults: 500 characters and 100 characters of overlap).
+- Added shared range validation, including validation for an empty document batch.
+- Preserved original text slices and all document metadata; skipped whitespace-only windows and stopped when reaching the end of the input text.
+- Generated deterministic chunk IDs in the form `<document_id>::<chunk_index>` and preserved document and chunk order without mutating inputs.
+- Optimized normalizer boundary trimming using indices and slicing, replacing repeated front-of-list removals.
+- Added 29 automated chunking test cases, bringing the defined suite to 91 cases.
+- Integrated changes into `dev` (commit `bd13b88`) without introducing runtime dependencies or changing HTTP contracts.
+
+**Engineering decisions**
+
+- Use character-based sliding-window chunking as a simple evaluation baseline before token-aware and structure-aware alternatives.
+- Keep the loader, normalizer, and chunker independently callable until the pipeline is introduced.
+- Preserve exact input-text offsets and metadata for source traceability; offsets are not raw file byte positions.
+- Use deterministic position-based IDs for repeatable indexing, with duplicate-document handling and stale-record cleanup deferred to ingestion orchestration.
+- Avoid quadratic list-shifting work in text normalization.
+
+**Verification**
+
+- [x] Static source review of the chunker, Chunk model, optimized normalizer, and 29 new test cases.
+- [x] Previously recorded independent isolated checks on a manually reproduced implementation: 117,792 small-input chunking configurations passed, including coverage of non-whitespace characters, size bounds, metadata, stable IDs, offsets, and non-mutation. Additional invalid-parameter and normalization checks passed. Environment: Python 3.13.5 and Pydantic 2.13.5.
+- [x] Run the actual repository test suite (91 defined cases), Ruff, mypy, and `pip check` in the project environment. The isolated checks are not a substitute for the repository test suite.
+
+**Known limitations**
+
+- Character-based splitting does not enforce token limits and may split words, sentences, or grapheme clusters.
+- Large overlap increases repeated text processing and output memory.
+- Chunk settings have type hints and numeric range checks but no strict runtime type validation.
+- Duplicate document IDs and stale chunks after updates require explicit handling during indexing.
+- No automatic ingestion pipeline, embeddings, vector storage, or retrieval yet.
+
+**Next task at this milestone:** Task 1.4 — Tokenization & Token-aware Chunking.
+
+### 2026-12-07 — Task 1.4: Tokenization & Token-aware Chunking
+
+**Completed implementation**
+
+- Added `tiktoken` as a runtime dependency in `pyproject.toml`.
+- Implemented `get_encoding()` and `count_tokens()` in `supportops.ingestion.tokenizer` using model-specific encoding selection and `encode_ordinary()`.
+- Added `chunk_document_by_tokens()` and `chunk_documents_by_tokens()` to the existing chunker while retaining the original character-based baseline.
+- Enforced configurable token and character limits by repeatedly halving oversized character windows.
+- Bounded actual character overlap to half the accepted window length, guaranteeing a positive step and no gaps between visited windows.
+- Preserved exact input-text slices, offsets, parent metadata, sequential indices, deterministic chunk IDs, and non-mutation behavior.
+- Added fail-fast validation for invalid settings, unmapped model names, and a one-code-point window exceeding the configured token budget.
+- Added 5 tokenizer and 23 token-aware chunking test cases, bringing the defined suite to 119 cases.
+- Integrated implementation into `dev` (commit `698fbfd`) without changing the `Chunk` model or HTTP contracts.
+
+**Engineering decisions**
+
+- Keep token counting independent from embedding API calls and external vector storage.
+- Use `text-embedding-3-small` as the default encoding-selection model; leave the model configurable.
+- Prefer Unicode-safe character slicing with per-window token validation over slicing and decoding token ID arrays.
+- Use geometric window reduction as a simple baseline, without requiring maximal token utilization.
+- Preserve the original chunking functions for future retrieval evaluation; treat tokenizer selection and API model-limit validation as separate responsibilities.
+
+**Verification**
+
+- [x] Static source review of tokenizer, both token-aware chunking functions, parameter validation, dependency declaration, and 28 new test cases.
+- [x] Reviewed the progress and coverage invariants of the dynamic-overlap algorithm.
+- [x] Project-environment verification marked complete in the committed Task 1.4 progress log (28 new cases, full 119-case suite, Ruff, mypy, and `pip check`). The independent review did not execute these tests because tiktoken was unavailable.
+
+**Known limitations**
+
+- The local token budget is not validated against the actual embedding model's maximum input or batch limits yet.
+- Halving may underutilize the budget, and BPE token counts are not strictly monotonic with string length. The algorithm can reject a tiny budget rather than search all possible prefixes.
+- Repeated tokenization can increase CPU cost; throughput has not been benchmarked.
+- Character boundaries can split grapheme clusters, words, and sentences. First-use tokenizer vocabulary loading may require network access.
+- IDs do not encode the chunking strategy or model; duplicate IDs and stale chunks must be managed during indexing.
+- No embedding provider, Chroma storage, automated ingestion pipeline, or retrieval yet.
+
+**Next task at this milestone:** Task 1.5 — Embedding Provider.
+
+### 2026-12-08 — Task 1.5: Embedding Provider
+
+**Completed implementation**
+
+- Added the `openai` runtime dependency and independent `supportops.embeddings` package.
+- Defined the `EmbeddingProvider` protocol with read-only model/dimension properties and single-text and multi-text embedding methods.
+- Implemented the synchronous `OpenAIEmbeddingProvider` adapter using constructor injection of an OpenAI SDK client.
+- Selected `text-embedding-3-small` with 1536-dimensional output, an application input limit of 8191 tokens, and batch sizes from 1 to 32.
+- Validated every input before any API request; returned an empty list for empty input batches and passed valid text without modification.
+- Implemented sequential batching, including the final incomplete batch, and reused the batch method for single-text requests.
+- Validated response count, unique in-range indices, expected dimensions, and finite coordinates; restored input order using an index-to-vector mapping.
+- Translated SDK API errors into `EmbeddingRequestError` with exception chaining and raised `EmbeddingResponseError` for invalid returned embedding data.
+- Added a deterministic fake provider and mocked SDK tests covering contract compatibility, batching, input/response validation, and failures.
+- Added 29 defined test cases (3 provider contract and 26 OpenAI adapter cases), bringing the total to 148.
+- Integrated PR #12 into `dev` (commit `d01931e`) without changing API contracts.
+
+**Engineering decisions**
+
+- Depend on the provider protocol instead of coupling future orchestration to a specific SDK.
+- Inject a configured SDK client; keep credential handling, timeout settings, and retry configuration outside the adapter.
+- Use a conservative per-input token limit and bounded batches (at most 262,112 input tokens per full batch under the configured limits).
+- Preserve the mapping between source text and its embedding even if the API response arrives in a different order.
+- Fail the overall operation if any batch fails; previously completed remote requests are not rolled back.
+- Mock the SDK for unit tests and use a deterministic fake for contract checks rather than requiring a live API or credentials.
+
+**Verification**
+
+- [x] Static source review of the provider protocol, adapter, exceptions, tests, and dependency declaration at commit `d01931e`.
+- [x] Confirm full-checkout `pip check`, Ruff, mypy, and all 148 defined pytest cases in the project environment. The independent review could not execute the full suite because the required project dependencies were unavailable.
+- [x] Optional live API smoke test using synthetic data, explicitly configured timeout and retries, and an environment-supplied API key.
+
+**Known limitations and follow-ups**
+
+- At this milestone both exceptions inherited directly from `Exception`. Task 1.6 resolved this follow-up by introducing the common `EmbeddingError` base.
+- Only one real embedding model is supported. The adapter uses synchronous, sequential batch calls and relies on the injected client for timeouts and retries.
+- Strict runtime type checks for numeric settings and deeper malformed-response validation are deferred. Validate nonzero vector norms and model/dimension compatibility at the vector storage boundary.
+- SDK and other dependencies are not locked yet; verify compatible versions before release.
+- Embeddings are returned in memory. Chroma persistence, indexing, retrieval, and automated ingestion orchestration are not implemented yet.
+
+**Next task at this milestone:** Task 1.6 — Chroma Vector Store.
+
+### 2026-12-09 — Task 1.6: Chroma Vector Store
+
+**Completed implementation**
+
+- Added `chromadb>=1.0,<2` and excluded `.chroma/` from Git.
+- Introduced the independent `supportops.storage` package, `ChromaVectorStore`, and Pydantic `SearchHit` with `FiniteFloat` distance.
+- Injected `ClientAPI` to support local ephemeral or persistent clients; created or opened `supportops_knowledge_base` with explicit embeddings and HNSW cosine configuration.
+- Stored and verified collection metadata (`embedding_model`, `dimensions`) and the actual cosine distance metric; rejected invalid constructor settings and incompatible existing collections.
+- Implemented `upsert`, `count`, `query`, `get_chunk_ids`, and `delete_chunks`.
+- Validated input counts, duplicate chunk IDs, dimensions, finite coordinates and nonzero vectors before calling upsert. Mapped text, IDs, embeddings and eight metadata fields without losing their positional correspondence.
+- Implemented vector search with a positive top-k, optional category filter, empty-collection handling and finite distances; validated nested query-response shapes, enforced equal lengths with strict zip, and reconstructed typed Chunk objects.
+- Added document-scoped chunk ID lookup and deletion by explicit IDs, including an empty-delete no-op.
+- Added the shared `EmbeddingError` base class, resolving the Task 1.5 follow-up.
+- Added 52 defined storage/model test cases, including local Chroma CRUD, compatibility checks, validation, distance ranking, metadata filters, same-process persistent reopen, and corrupted record handling. Total defined suite: 200 cases.
+- Integrated PR #13 into `dev` (commit `33fe236`) without changing the HTTP API contract. `dev` is ahead of `main` by 14 commits and behind by zero at this checkpoint.
+
+**Engineering decisions**
+
+- Keep vector storage separate from embedding generation and API routing; inject the Chroma client instead of creating global storage.
+- Use explicit vectors and disable the automatic embedding function; never assume equal vector dimensions imply equal embedding spaces.
+- Retain stable chunk IDs and use upsert for repeatable writes, with document-scoped ID lookup for later stale-record cleanup.
+- Validate stored records at the application boundary and preserve Chroma's distance values and result order.
+- Use actual local Chroma with synthetic three-dimensional vectors in storage tests instead of paid external embedding requests.
+
+**Verification**
+
+- [x] Static review of storage code, SearchHit model, exception hierarchy, dependency declaration, ignore rules, and all 52 defined storage/model test cases at `33fe236`.
+- [x] Confirm the 52 storage/model cases, full 200-case pytest suite, Ruff, mypy, and `pip check` locally. The independent review environment did not have Chroma or tiktoken installed, so execution was not verified.
+- [x] Verify persistence in a fresh process and complete end-to-end ingestion integration in the upcoming tasks.
+
+**Known limitations and follow-ups**
+
+- Upsert sends a single Chroma write batch; large imports must respect the client's maximum batch size. No atomic multi-step update, crash recovery, or concurrent-writer strategy yet.
+- Repeated upsert does not remove stale chunks. The pipeline must manage deleted or changed documents and embedding-model compatibility; raw vectors cannot prove their model of origin.
+- The persistence test reopens the same path in the same process; it does not establish durability across a process restart. Small synthetic ranking fixtures do not measure HNSW recall or latency at scale.
+- Unique ephemeral collection names isolate test records, but explicit cleanup would reduce accumulation in longer test sessions.
+- Arbitrary vectors near floating-point representation limits may require additional range/norm validation beyond finite and nonzero checks.
+- A query-text retrieval service, automatic ingestion, CLI, and generative LLM integration remain planned.
+
+**Next task:** Task 1.7 — Ingestion Pipeline and CLI.
+
+### 2026-12-10 — Task 1.7: Ingestion Pipeline & CLI
+
+**Completed implementation**
+
+- Added strict Pydantic `IngestionConfig` and `IngestionResult` contracts for chunk settings and nonnegative processing counters.
+- Added `IngestionPipeline` with constructor-injected `EmbeddingProvider`, `ChromaVectorStore`, and configuration; verified model identity and dimensions before ingestion.
+- Composed existing loader, normalizer, token-aware chunker, embedding provider, and storage components without duplicating their processing logic.
+- Loaded and validated all supported documents and rejected duplicate document IDs before writing. Processed chunks and embeddings one document at a time, with the provider's model selecting the tokenizer.
+- Implemented repeatable indexing: generate embeddings, look up existing chunk IDs, upsert all new records, and remove obsolete IDs only after successful upsert. Preserved records for files absent from the input directory, including empty-directory runs.
+- Added stage-specific `IngestionError` exceptions with document IDs and exception chaining. Fail fast on the first processing failure without claiming transactionality or rollback.
+- Exposed read-only storage model/dimension properties and used `client.get_max_batch_size()` to batch upsert and delete operations; validated all input vectors and IDs before the first write batch.
+- Added `python -m supportops.cli` using argparse as the composition root. Configured the OpenAI client with timeout=30.0 and max_retries=2, persistent Chroma storage, input options, success statistics, stderr errors, exit codes, and context-managed client cleanup.
+- Added 4 storage tests, 27 pipeline/configuration cases, and 8 CLI cases, bringing the defined suite from 200 to 239 cases. Pipeline tests compose real local Chroma and text preparation with a deterministic fake provider. CLI tests use mocked dependencies and need no real API key.
+- Integrated PR #14 into `dev` (commit `18301bb`). At review, `dev` was 17 commits ahead of `main` and zero commits behind. No new runtime dependencies or changes to HTTP endpoints.
+
+**Engineering decisions**
+
+- Keep client construction at the CLI boundary and keep pipeline orchestration independent of the OpenAI SDK.
+- Retain synchronous, document-by-document processing, with separate embedding-request and storage-write batch limits.
+- Prioritize preserving searchable data: prepare all embeddings before writing, upsert before deleting stale records, and preserve missing-file records until a deliberate synchronization policy exists.
+- Use stable relative document IDs and sequential chunk IDs to support repeatable writes, while acknowledging that IDs are not content hashes and repeat runs still incur embedding work.
+- Report processing failures instead of silently skipping failed documents; allow a successful rerun to reconcile present documents. No atomicity is promised across multiple database operations or external requests.
+
+**Verification**
+
+- [x] Static review of the merged pipeline, models, CLI, storage changes, and 39 added test cases at `18301bb`.
+- [x] Twelve isolated checks passed for a reproduction of the reviewed IngestionConfig class (ten invalid and two valid inputs); this was not execution of the original repository test suite.
+- [x] Confirm all 239 defined test cases, Ruff, mypy, and `pip check` in the project environment. Chroma and tiktoken were unavailable in the independent review environment; full test execution and live ingestion were not verified.
+- [x] Verify clean installation, actual CLI execution, and persistence across a fresh process before releasing Stage 1.
+
+**Known limitations and follow-ups**
+
+- At the initial review, `IngestionConfig.chunk_size` used `ge=0` and the overlap error message was reversed. Both issues were corrected in `67e8987` and confirmed during release review.
+- Document loading, duplicate-ID rejection, and final collection count are outside the per-document exception wrappers. Generic CLI initialization errors show the exception type rather than actionable details; improve diagnostics without exposing secrets.
+- Input validation prevents writes on invalid vectors, but storage batches and stale-ID deletions are not transactional. A later failure can leave earlier batches and documents committed. Explicit partial write/delete failure and reconciliation tests were added in Task 1.8.
+- The pipeline currently depends on concrete Chroma storage and uses the provider model to resolve tiktoken encoding; arbitrary provider tokenizers are not supported.
+- All supported documents are loaded into memory; only embeddings and chunks are handled one document at a time. Content-hash skipping, streaming discovery, concurrent writers, and automatic rollback are deferred.
+- Missing source files are not automatically removed. Relative identifiers can collide if unrelated roots share one collection. Use explicit collection separation and lifecycle policies.
+- Fresh-process persistence and release verification were addressed in Task 1.8. Query-text retrieval service and LLM generation remain planned.
+
+**Next task:** Task 1.8 — Integration Tests & Release.
+
+### 2026-12-11 — Task 1.8: Integration Tests & Release Verification
+
+**Completed implementation**
+
+- Added `test_recovery_after_partial_upsert_failure` in `tests/test_ingestion_pipeline.py`: a four-chunk document is reduced to three chunks; the first two-record upsert batch executes against real Chroma, the second raises a simulated error, and stale deletion is not called. The test verifies the partially updated contents and then a successful rerun with three current records.
+- Added `test_recovery_after_partial_delete_failure`: a six-chunk document is reduced to one; the first delete batch executes, the second raises an error, and the test verifies that the new record and remaining obsolete records are present. A successful rerun removes the remaining three stale IDs.
+- Used `Mock(wraps=..., side_effect=[DEFAULT, original_error])` and scoped monkeypatching to exercise real storage operations and verify exception chaining without adding production-only failure hooks.
+- Added `tests/test_persistence.py`, launching separate writer and reader Python processes sequentially with `sys.executable`, a temporary Chroma directory, and a timeout. The reader validates two stored records, configuration, complete Chunk metadata, ranking, cosine distances, and category filtering after the writer exits.
+- Updated package metadata to version `0.2.0`; no new runtime dependencies or public HTTP API changes.
+- Merged PR #15 into `dev` (`dead48e`). At review, `dev` was 19 commits ahead of `main` and zero behind. The three additional test cases bring the defined suite from 239 to 242.
+
+**Verification**
+
+- [x] Static review of release commit `dead48e`, both partial-failure scenarios, subprocess persistence test, package version, and prior IngestionConfig fixes.
+- [x] Full pytest suite, Ruff lint/format checks, mypy, and pip dependency checks — maintainer-reported successful.
+- [x] Clean virtual environment installation and version verification — maintainer-reported successful.
+- [x] Live CLI smoke test against fictional knowledge-base documents — maintainer-reported successful.
+
+The maintainer confirmed that all release checks passed. Exact command output and measured live-ingestion counts were not provided; the independent review did not execute the full suite because Chroma and tiktoken were unavailable in that environment.
+
+**Engineering decisions and remaining limitations**
+
+- Verify the real intermediate database state, not just mock call counts. Repeatable indexing and deterministic IDs support reconciliation after successful retries, but the pipeline is not transactional and does not provide automatic rollback.
+- Separate processes test persistence across normal process exit; abrupt termination, crash durability, concurrent writers, and recovery from every failure mode remain outside this release's guarantees.
+- Keep the current synchronous local ingestion architecture and defer dependency locking, structured logging, production configuration, concurrency controls, and deployment to later stages.
+- The HTTP `/chat` endpoint remains a stub. Stage 2 will introduce query-text retrieval, context construction, grounded generation and source citations.
+
+**Release publication**
+
+- Commit the updated README and progress log to `dev`.
+- Merge `dev` into `main` with a merge commit after verification, publish `main`, and create an annotated `v0.2.0` tag at the released commit.
+- Fast-forward `dev` to the milestone merge before starting Stage 2. Git history and the remote tag are the authoritative evidence of publication; the documentation is prepared before those operations.
+
+**Next task:** Stage 2.1 — Query Embedding & Retrieval Service.
+
+### Stage 1 Checklist
+
+- [x] Knowledge base, Document model, loader, and loader tests implemented.
+- [x] Conservative text normalization and normalization tests implemented.
+- [x] Character-based chunking, Chunk model, metadata propagation, and tests implemented.
+- [x] Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests implemented.
+- [x] Embedding provider protocol, OpenAI adapter, batching, validation, and test doubles implemented; follow-ups recorded above.
+- [x] Chroma vector storage, similarity queries, filtering, deletion, and tests implemented.
+- [x] Ingestion pipeline, CLI, storage batching, and integration tests implemented.
+- [x] Failure recovery, cross-process persistence, documentation, version `0.2.0`, and local release verification.
 
 ## Roadmap
 
 | Stage | Milestone | Status |
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
-| 1 | Document Ingestion | Next |
-| 2 | Basic RAG | Planned |
+| 1 | Document Ingestion | Implementation and local verification complete |
+| 2 | Basic RAG | Next |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
-| 6 | Documentation & Project Release | Planned |
+| 6 | Portfolio & Interview | Planned |
