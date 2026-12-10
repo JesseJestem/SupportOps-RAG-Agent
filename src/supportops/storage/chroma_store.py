@@ -22,6 +22,11 @@ class ChromaVectorStore:
         if not isinstance(embedding_model, str) or not embedding_model.strip():
             raise ValueError("Embedding model must not be empty")
 
+        self._max_batch_size = client.get_max_batch_size()
+
+        if self._max_batch_size <= 0:
+            raise ValueError("Max batch size must be positive")
+
         self._embedding_model = embedding_model
         self._dimensions = dimensions
 
@@ -116,12 +121,15 @@ class ChromaVectorStore:
 
         chroma_embeddings: list[Sequence[float] | Sequence[int]] = list(embeddings)
 
-        self._collection.upsert(
-            ids=ids,
-            documents=documents,
-            embeddings=chroma_embeddings,
-            metadatas=metadatas,
-        )
+        for start in range(0, len(ids), self._max_batch_size):
+            end = start + self._max_batch_size
+
+            self._collection.upsert(
+                ids=ids[start:end],
+                documents=documents[start:end],
+                embeddings=chroma_embeddings[start:end],
+                metadatas=metadatas[start:end],
+            )
 
     def query(
         self,
@@ -225,4 +233,15 @@ class ChromaVectorStore:
         if not chunk_ids:
             return
 
-        self._collection.delete(ids=chunk_ids)
+        for start in range(0, len(chunk_ids), self._max_batch_size):
+            end = start + self._max_batch_size
+
+            self._collection.delete(ids=chunk_ids[start:end])
+
+    @property
+    def embedding_model(self) -> str:
+        return self._embedding_model
+
+    @property
+    def dimensions(self) -> int:
+        return self._dimensions
