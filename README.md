@@ -4,8 +4,8 @@
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Status:** Stage 1 in progress — end-to-end document ingestion pipeline and CLI implemented on `dev`; release verification pending.
-> **Next milestone:** Integration tests, clean-environment verification, and the Stage 1 release.
+> **Version:** `0.2.0` — Stage 1 (Document Ingestion) implementation and local release verification complete.
+> **Next milestone:** Stage 2 — Basic RAG: query embedding, retrieval, context construction, and grounded answers.
 
 ## Overview
 
@@ -41,7 +41,9 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - Typed ingestion configuration and result models; document-by-document ingestion with provider/store compatibility checks, duplicate-document detection, stable-ID upsert, and stale-chunk deletion.
 - Fail-fast document processing with stage-specific exceptions and preserved causes; no automatic removal of documents missing from the input directory.
 - CLI composition root with configurable paths, chunking settings, SDK batch size, timeout, retries, and process exit codes.
-- 239 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, 26 OpenAI adapter, 56 storage/model, 27 pipeline/configuration, and 8 CLI cases).
+- Failure-injection integration tests verify partial upsert and delete failures, intermediate database state, exception chaining, and reconciliation after a successful rerun.
+- Cross-process persistence test verifies that an independently reopened database retains records, complete chunk metadata, cosine distances, and category filtering.
+- 242 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, 26 OpenAI adapter, 56 storage/model, 29 pipeline/configuration, 8 CLI, and 1 cross-process persistence case).
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
@@ -81,11 +83,11 @@ No API key or external database is required to run the current HTTP application 
 ```bash
 git clone https://github.com/JesseJestem/SupportOps-RAG-Agent.git
 cd SupportOps-RAG-Agent
-git switch dev
+git switch main
 python -m venv .venv
 ```
 
-Use `dev` for the current development implementation; `main` contains stable milestones.
+Use `main` for stable milestones once the release merge has been completed. Use `dev` for development or to inspect the release candidate before publication. The package version is declared in `pyproject.toml`; published milestone tags can be inspected with `git tag --list`.
 
 Windows (PowerShell):
 
@@ -257,7 +259,7 @@ Stale chunks deleted: 0
 Total indexed chunks: 28
 ```
 
-The actual counts depend on the documents, configuration and previous collection contents. `total_chunks` includes existing records not processed in the current run. Live end-to-end API execution is pending verification.
+The actual counts depend on the documents, configuration and previous collection contents. `total_chunks` includes existing records not processed in the current run. The project maintainer reported successful local release checks, including the live CLI smoke test; the example counts above are illustrative, not recorded measurements.
 
 ### Running Tests
 
@@ -273,9 +275,24 @@ python -m pytest tests/test_openai_embedding_provider.py -v
 python -m pytest tests/test_chroma_store.py -v
 python -m pytest tests/test_ingestion_pipeline.py -v
 python -m pytest tests/test_cli.py -v
+python -m pytest tests/test_persistence.py -v
 ```
 
-The suite defines 239 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, 26 OpenAI adapter cases, 56 storage/model cases, 27 pipeline/configuration cases, and 8 CLI cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. The persistent test reopens clients within the same process; a fresh-process restart test is deferred. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. Run the commands to verify the current checkout; defined case counts do not imply a successful test run.
+The suite defines 242 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, 26 OpenAI adapter cases, 56 storage/model cases, 29 pipeline/configuration cases, 8 CLI cases, and 1 cross-process persistence case. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. Storage tests include a same-process reopen; the release suite additionally launches separate writer and reader subprocesses to verify fresh-process persistence. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. Two release integration tests inject a failure into the second real Chroma upsert or deletion batch, assert the actual partially changed index, and verify successful reconciliation after a rerun. The separate persistence test uses sequential Python processes with a temporary database and synthetic vectors to verify the stored records, complete metadata, ranking, distances and filtering after process exit. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. The maintainer reported that the full release suite and quality checks passed; rerun the commands to verify your own checkout. The independent review inspected the source but did not execute the full suite.
+
+### Release Verification
+
+| Check | Stage 1 result |
+|---|---|
+| Full pytest suite (242 defined cases) | Passed, maintainer-reported |
+| Ruff lint and formatting, mypy, pip check | Passed, maintainer-reported |
+| Fresh virtual environment installation and package version | Passed, maintainer-reported |
+| Live CLI smoke test with fictional documents | Passed, maintainer-reported |
+| Failure recovery and cross-process persistence tests | Implemented and source-reviewed; included in the reported full-suite pass |
+
+The three new release tests are in `tests/test_ingestion_pipeline.py` and `tests/test_persistence.py`. Automated tests use local Chroma and synthetic or mocked embeddings rather than paid API requests. The first use of uncached tokenizer vocabulary may require network access. The persistence test verifies orderly process exit and reopening, not crash durability or concurrent writers. The failure tests cover specific injected failures before the second storage operation; they do not prove atomicity or recovery from every possible failure.
+
+For a clean-environment check, create a separate virtual environment, install the project with `python -m pip install -e ".[dev]"`, and run the checks below. Verify the installed version with `python -c "from importlib.metadata import version; print(version('supportops-rag-agent'))"`. For a live smoke test, run the CLI using a fresh directory under `.chroma/` with a locally configured API key. Do not commit credentials or the generated index. Dependency locking remains a later production-readiness task.
 
 ### Code Quality Checks
 
@@ -377,6 +394,7 @@ SupportOps-RAG-Agent/
 │   ├── test_ingestion_pipeline.py
 │   ├── test_normalizer.py
 │   ├── test_openai_embedding_provider.py
+│   ├── test_persistence.py
 │   ├── test_token_aware_chunker.py
 │   └── test_tokenizer.py
 ├── .gitignore
@@ -619,10 +637,10 @@ The pipeline constructor checks both `provider.model == store.embedding_model` a
 | Configuration | Default | Contract |
 |---|---|---|
 | `max_tokens` | 256 | Strict integer, 1–8191 |
-| `chunk_size` | 1000 | Strict positive integer (currently zero is rejected by the cross-field validator) |
+| `chunk_size` | 1000 | Strict positive integer (`gt=0`) |
 | `chunk_overlap` | 100 | Strict nonnegative integer, less than chunk size |
 
-A small schema/message follow-up remains: change `chunk_size` from `ge=0` to `gt=0` and correct the inverted overlap validation message. Effective validation already rejects zero-sized windows.
+The configuration explicitly enforces a positive `chunk_size` and checks that `chunk_overlap` is smaller than `chunk_size`; both constraints are strict and the validation message matches the condition.
 
 | Result field | Meaning |
 |---|---|
@@ -718,16 +736,16 @@ Invalid request data returns HTTP 422. The message length constraint counts char
 - [x] Standalone concurrency experiment.
 - [x] Clean-environment verification (recorded in the existing project README).
 
-### Stage 1 — Document Ingestion (In Progress)
+### Stage 1 — Document Ingestion (Implementation and Verification Complete)
 
-- [x] 1.1 — Synthetic knowledge base, Document model, loader, and loader tests.
-- [x] 1.2 — Conservative text normalization and normalization tests (no separate structure-aware parser).
-- [x] 1.3 — Character-based sliding-window chunking, Chunk model, metadata, and tests.
-- [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests.
-- [x] 1.5 — Embedding provider protocol, OpenAI adapter, batching, validation, and controlled test doubles (implementation reviewed).
-- [x] 1.6 — Chroma vector storage, low-level vector queries, filtering, deletion, and storage tests (implementation reviewed).
-- [x] 1.7 — Ingestion pipeline, CLI, and repeatable indexing (implementation reviewed; runtime verification pending).
-- [ ] 1.8 — Integration tests, documentation, and release verification.
+- [x] Synthetic knowledge base, Document model, loader, and loader tests.
+- [x] Conservative text normalization and normalization tests (no separate structure-aware parser).
+- [x] Character-based sliding-window chunking, Chunk model, metadata, and tests.
+- [x] Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests.
+- [x] Embedding provider protocol, OpenAI adapter, batching, validation, and controlled test doubles (implementation reviewed).
+- [x] Chroma vector storage, low-level vector queries, filtering, deletion, and storage tests (implementation reviewed).
+- [x] Ingestion pipeline, CLI, and repeatable indexing.
+- [x] Partial-failure recovery tests, cross-process persistence test, local release checks, documentation, and package version `0.2.0`.
 
 ### Stage 2 — Basic RAG
 
@@ -799,7 +817,9 @@ No RAG evaluation has been performed yet. Planned metrics:
 | `fix/*` | Bug fixes |
 | `refactor/*` | Code restructuring |
 
-Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main`. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
+Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main` with a merge commit to preserve development history. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
+
+Milestone release procedure: commit verified documentation to `dev`, merge `dev` into `main` (not squash), run the checks on the merged revision, publish `main`, create an annotated version tag on the merged commit, and fast-forward `dev` to the released `main` before beginning the next stage. For this milestone the package version and intended tag are `0.2.0` and `v0.2.0`.
 
 ## Security & Data
 
@@ -826,8 +846,8 @@ Use short-lived branches and pull requests into `dev`, then merge completed mile
 - Embedding vectors can now be explicitly persisted through ChromaVectorStore. The adapter validates collection model metadata, dimensions, metric, and nonzero finite input vectors; the pipeline now checks provider model and dimension compatibility.
 - Storage upsert and deletion respect Chroma client batch limits. Multi-batch writes and stale-record cleanup are not atomic; earlier successful operations remain after a failure. Concurrent writers, automatic rollback and crash recovery are not implemented.
 - The loader reads all supported documents before processing them one by one. Each run regenerates embeddings; there is no content-hash cache or incremental skip policy.
-- The CLI uses generic error output for initialization failures; more actionable diagnostics and structured logging are deferred. Full-suite execution, live API ingestion and fresh-process persistence are not independently verified.
-- Persistent tests reopen the database within the same process; fresh-process persistence and ANN recall/performance require additional integration tests. Ephemeral test collections have unique names but are not explicitly deleted after every test.
+- The CLI uses generic error output for initialization failures; more actionable diagnostics and structured logging are deferred. The maintainer reported successful release checks; exact live smoke-test counts and full-suite output were not supplied for independent verification.
+- Persistence is tested with both same-process reopening and separate sequential processes. Failure-injection tests demonstrate recovery for specific partial upsert/delete scenarios. Crash durability, concurrent-writer consistency, and ANN recall/performance at scale remain unverified. Ephemeral test collections have unique names but are not explicitly deleted after every test.
 - Extremely small or large finite Python floats can underflow or overflow when converted to the database vector representation; stronger numeric-range validation can be added if supporting arbitrary external vectors.
 - Chat returns a fixed response; ingestion is not connected to HTTP.
 - No agent loop, tool execution, or ticket persistence.

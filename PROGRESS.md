@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.7 implemented. Next: Task 1.8 — Integration Tests & Release. Full-checkout verification remains pending in the independent review.
+> Current milestone: Stage 1 — Document Ingestion, version `0.2.0`. Implementation and local release verification complete. Next: Stage 2 — Basic RAG. Publication follows the milestone merge and annotated Git tag.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -318,34 +318,69 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 **Known limitations and follow-ups**
 
-- `IngestionConfig.chunk_size` currently uses `ge=0`; the cross-field overlap validator rejects zero anyway. Tighten the field to `gt=0` and correct the reversed overlap error message before release.
+- At the initial review, `IngestionConfig.chunk_size` used `ge=0` and the overlap error message was reversed. Both issues were corrected in `67e8987` and confirmed during release review.
 - Document loading, duplicate-ID rejection, and final collection count are outside the per-document exception wrappers. Generic CLI initialization errors show the exception type rather than actionable details; improve diagnostics without exposing secrets.
-- Input validation prevents writes on invalid vectors, but storage batches and stale-ID deletions are not transactional. A later failure can leave earlier batches and documents committed. Add explicit tests for partial write and delete failures and successful reconciliation.
+- Input validation prevents writes on invalid vectors, but storage batches and stale-ID deletions are not transactional. A later failure can leave earlier batches and documents committed. Explicit partial write/delete failure and reconciliation tests were added in Task 1.8.
 - The pipeline currently depends on concrete Chroma storage and uses the provider model to resolve tiktoken encoding; arbitrary provider tokenizers are not supported.
 - All supported documents are loaded into memory; only embeddings and chunks are handled one document at a time. Content-hash skipping, streaming discovery, concurrent writers, and automatic rollback are deferred.
 - Missing source files are not automatically removed. Relative identifiers can collide if unrelated roots share one collection. Use explicit collection separation and lifecycle policies.
-- Fresh-process persistence and full release verification remain pending; retrieval service and LLM generation remain planned.
+- Fresh-process persistence and release verification were addressed in Task 1.8. Query-text retrieval service and LLM generation remain planned.
 
 **Next task:** Task 1.8 — Integration Tests & Release.
 
+### 2026-12-11 — Task 1.8: Integration Tests & Release Verification
+
+**Completed implementation**
+
+- Added `test_recovery_after_partial_upsert_failure` in `tests/test_ingestion_pipeline.py`: a four-chunk document is reduced to three chunks; the first two-record upsert batch executes against real Chroma, the second raises a simulated error, and stale deletion is not called. The test verifies the partially updated contents and then a successful rerun with three current records.
+- Added `test_recovery_after_partial_delete_failure`: a six-chunk document is reduced to one; the first delete batch executes, the second raises an error, and the test verifies that the new record and remaining obsolete records are present. A successful rerun removes the remaining three stale IDs.
+- Used `Mock(wraps=..., side_effect=[DEFAULT, original_error])` and scoped monkeypatching to exercise real storage operations and verify exception chaining without adding production-only failure hooks.
+- Added `tests/test_persistence.py`, launching separate writer and reader Python processes sequentially with `sys.executable`, a temporary Chroma directory, and a timeout. The reader validates two stored records, configuration, complete Chunk metadata, ranking, cosine distances, and category filtering after the writer exits.
+- Updated package metadata to version `0.2.0`; no new runtime dependencies or public HTTP API changes.
+- Merged PR #15 into `dev` (`dead48e`). At review, `dev` was 19 commits ahead of `main` and zero behind. The three additional test cases bring the defined suite from 239 to 242.
+
+**Verification**
+
+- [x] Static review of release commit `dead48e`, both partial-failure scenarios, subprocess persistence test, package version, and prior IngestionConfig fixes.
+- [x] Full pytest suite, Ruff lint/format checks, mypy, and pip dependency checks — maintainer-reported successful.
+- [x] Clean virtual environment installation and version verification — maintainer-reported successful.
+- [x] Live CLI smoke test against fictional knowledge-base documents — maintainer-reported successful.
+
+The maintainer confirmed that all release checks passed. Exact command output and measured live-ingestion counts were not provided; the independent review did not execute the full suite because Chroma and tiktoken were unavailable in that environment.
+
+**Engineering decisions and remaining limitations**
+
+- Verify the real intermediate database state, not just mock call counts. Repeatable indexing and deterministic IDs support reconciliation after successful retries, but the pipeline is not transactional and does not provide automatic rollback.
+- Separate processes test persistence across normal process exit; abrupt termination, crash durability, concurrent writers, and recovery from every failure mode remain outside this release's guarantees.
+- Keep the current synchronous local ingestion architecture and defer dependency locking, structured logging, production configuration, concurrency controls, and deployment to later stages.
+- The HTTP `/chat` endpoint remains a stub. Stage 2 will introduce query-text retrieval, context construction, grounded generation and source citations.
+
+**Release publication**
+
+- Commit the updated README and progress log to `dev`.
+- Merge `dev` into `main` with a merge commit after verification, publish `main`, and create an annotated `v0.2.0` tag at the released commit.
+- Fast-forward `dev` to the milestone merge before starting Stage 2. Git history and the remote tag are the authoritative evidence of publication; the documentation is prepared before those operations.
+
+**Next task:** Stage 2.1 — Query Embedding & Retrieval Service.
+
 ### Stage 1 Checklist
 
-- [x] 1.1 — Knowledge base, Document model, loader, and loader tests implemented.
-- [x] 1.2 — Conservative text normalization and normalization tests implemented.
-- [x] 1.3 — Character-based chunking, Chunk model, metadata propagation, and tests implemented.
-- [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests implemented.
-- [x] 1.5 — Embedding provider protocol, OpenAI adapter, batching, validation, and test doubles implemented; follow-ups recorded above.
-- [x] 1.6 — Chroma vector storage, similarity queries, filtering, deletion, and tests implemented; runtime verification pending.
-- [x] 1.7 — Ingestion pipeline, CLI, storage batching, and integration tests implemented; runtime verification pending.
-- [ ] 1.8 — Integration tests, documentation, and release verification.
+- [x] Knowledge base, Document model, loader, and loader tests implemented.
+- [x] Conservative text normalization and normalization tests implemented.
+- [x] Character-based chunking, Chunk model, metadata propagation, and tests implemented.
+- [x] Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests implemented.
+- [x] Embedding provider protocol, OpenAI adapter, batching, validation, and test doubles implemented; follow-ups recorded above.
+- [x] Chroma vector storage, similarity queries, filtering, deletion, and tests implemented.
+- [x] Ingestion pipeline, CLI, storage batching, and integration tests implemented.
+- [x] Failure recovery, cross-process persistence, documentation, version `0.2.0`, and local release verification.
 
 ## Roadmap
 
 | Stage | Milestone | Status |
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
-| 1 | Document Ingestion | In progress |
-| 2 | Basic RAG | Planned |
+| 1 | Document Ingestion | Implementation and local verification complete |
+| 2 | Basic RAG | Next |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
