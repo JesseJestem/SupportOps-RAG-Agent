@@ -54,3 +54,22 @@ class Chunk(BaseModel):
             raise ValueError("Content length must match character offsets")
 
         return self
+
+
+class IngestionConfig(BaseModel):
+    max_tokens: int = Field(default=256, ge=1, le=8191, strict=True)
+    chunk_size: int = Field(default=1000, ge=0, strict=True)
+    chunk_overlap: int = Field(default=100, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_overlap(self) -> Self:
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be greater than chunk_size")
+        return self
+
+
+class IngestionResult(BaseModel):
+    documents_processed: int = Field(ge=0, strict=True)
+    chunks_upserted: int = Field(ge=0, strict=True)
+    stale_chunks_deleted: int = Field(ge=0, strict=True)
+    total_chunks: int = Field(ge=0, strict=True)

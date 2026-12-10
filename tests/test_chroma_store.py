@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import uuid4
 
 import chromadb
@@ -659,3 +660,112 @@ def test_invalid_search_hit_distance(
             chunk=make_chunk(),
             distance=distance,
         )
+
+
+def test_storage_properties(
+    store: ChromaVectorStore,
+) -> None:
+    assert store.embedding_model == "test-embedding-model"
+    assert store.dimensions == 3
+
+
+@pytest.fixture
+def batched_store(
+    client: ClientAPI,
+    collection_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> ChromaVectorStore:
+    monkeypatch.setattr(
+        client,
+        "get_max_batch_size",
+        Mock(return_value=2),
+    )
+
+    return ChromaVectorStore(
+        client=client,
+        embedding_model="test-embedding-model",
+        dimensions=3,
+        collection_name=collection_name,
+    )
+
+
+def test_storage_upsert_batching(
+    batched_store: ChromaVectorStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [make_chunk(index=index) for index in range(5)]
+
+    embeddings = [[1.0, 0.0, 0.0] for _ in chunks]
+
+    spy = Mock(wraps=batched_store._collection.upsert)
+
+    monkeypatch.setattr(
+        batched_store._collection,
+        "upsert",
+        spy,
+    )
+
+    batched_store.upsert(chunks, embeddings)
+
+    assert batched_store.count() == 5
+    assert spy.call_count == 3
+
+    assert [len(call.kwargs["ids"]) for call in spy.call_args_list] == [2, 2, 1]
+
+    assert [chunk_id for call in spy.call_args_list for chunk_id in call.kwargs["ids"]] == [
+        chunk.chunk_id for chunk in chunks
+    ]
+
+
+def test_storage_delete_batching(
+    batched_store: ChromaVectorStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [make_chunk(index=index) for index in range(5)]
+
+    batched_store.upsert(
+        chunks,
+        [[1.0, 0.0, 0.0] for _ in chunks],
+    )
+
+    spy = Mock(wraps=batched_store._collection.delete)
+
+    monkeypatch.setattr(
+        batched_store._collection,
+        "delete",
+        spy,
+    )
+
+    batched_store.delete_chunks([chunk.chunk_id for chunk in chunks])
+
+    assert batched_store.count() == 0
+    assert spy.call_count == 3
+
+    assert [len(call.kwargs["ids"]) for call in spy.call_args_list] == [2, 2, 1]
+
+
+def test_validate_before_first_storage_batch(
+    batched_store: ChromaVectorStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [make_chunk(index=index) for index in range(3)]
+
+    embeddings = [
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ]
+
+    spy = Mock(wraps=batched_store._collection.upsert)
+
+    monkeypatch.setattr(
+        batched_store._collection,
+        "upsert",
+        spy,
+    )
+
+    with pytest.raises(ValueError):
+        batched_store.upsert(chunks, embeddings)
+
+    spy.assert_not_called()
+    assert batched_store.count() == 0
