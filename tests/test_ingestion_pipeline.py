@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, Mock
 from uuid import uuid4
 
 import chromadb
@@ -520,3 +520,240 @@ def test_retry_after_failure(
 
     assert result.documents_processed == 1
     assert result.total_chunks == 1
+
+
+def get_stored_contents(
+    store: ChromaVectorStore,
+    document_id: str,
+) -> dict[str, str]:
+    result = store._collection.get(
+        where={"document_id": document_id},
+        include=["documents"],
+    )
+
+    documents = result["documents"]
+
+    assert documents is not None
+
+    contents: dict[str, str] = {}
+
+    for chunk_id, content in zip(
+        result["ids"],
+        documents,
+        strict=True,
+    ):
+        assert content is not None
+        contents[chunk_id] = content
+
+    return contents
+
+
+def test_recovery_after_partial_upsert_failure(
+    pipeline: IngestionPipeline,
+    store: ChromaVectorStore,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = "refund.md"
+
+    old_content = "A" * 12 + "B" * 12 + "C" * 12 + "D" * 12
+
+    new_content = "X" * 12 + "Y" * 12 + "Z" * 12
+
+    path = write_document(
+        root,
+        document_id,
+        old_content,
+    )
+
+    # 1. Configure storage batching
+    monkeypatch.setattr(store, "_max_batch_size", 2)
+
+    # 2. Initial ingestion
+    initial_result = pipeline.ingest(root)
+
+    assert initial_result.total_chunks == 4
+
+    assert get_stored_contents(store, document_id) == {
+        "refund.md::0": "A" * 12,
+        "refund.md::1": "B" * 12,
+        "refund.md::2": "C" * 12,
+        "refund.md::3": "D" * 12,
+    }
+
+    # 3. Modify and shorten the document
+    path.write_text(new_content, encoding="utf-8")
+
+    original_error = RuntimeError("Second upsert batch failed")
+
+    # 4. Inject failure into the second storage batch
+    with monkeypatch.context() as patch:
+        upsert_spy = Mock(
+            wraps=store._collection.upsert,
+            side_effect=[DEFAULT, original_error],
+        )
+
+        delete_spy = Mock(wraps=store.delete_chunks)
+
+        patch.setattr(
+            store._collection,
+            "upsert",
+            upsert_spy,
+        )
+
+        patch.setattr(
+            store,
+            "delete_chunks",
+            delete_spy,
+        )
+
+        with pytest.raises(IngestionError) as exc_info:
+            pipeline.ingest(root)
+
+        # 5. Verify error propagation
+        assert exc_info.value.__cause__ is original_error
+        assert "Upsert" in str(exc_info.value)
+        assert document_id in str(exc_info.value)
+
+        assert upsert_spy.call_count == 2
+
+        assert upsert_spy.call_args_list[0].kwargs["ids"] == [
+            "refund.md::0",
+            "refund.md::1",
+        ]
+
+        assert upsert_spy.call_args_list[1].kwargs["ids"] == [
+            "refund.md::2",
+        ]
+
+        delete_spy.assert_not_called()
+
+        # 6. Verify actual partially updated database
+        assert store.count() == 4
+
+        assert get_stored_contents(store, document_id) == {
+            "refund.md::0": "X" * 12,
+            "refund.md::1": "Y" * 12,
+            "refund.md::2": "C" * 12,
+            "refund.md::3": "D" * 12,
+        }
+
+    # 7. Retry with restored storage behavior
+    result = pipeline.ingest(root)
+
+    assert result == IngestionResult(
+        documents_processed=1,
+        chunks_upserted=3,
+        stale_chunks_deleted=1,
+        total_chunks=3,
+    )
+
+    # 8. Verify recovered database
+    assert get_stored_contents(store, document_id) == {
+        "refund.md::0": "X" * 12,
+        "refund.md::1": "Y" * 12,
+        "refund.md::2": "Z" * 12,
+    }
+
+    assert store.count() == 3
+
+
+def test_recovery_after_partial_delete_failure(
+    pipeline: IngestionPipeline,
+    store: ChromaVectorStore,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = "refund.md"
+
+    old_content = "A" * 12 + "B" * 12 + "C" * 12 + "D" * 12 + "E" * 12 + "F" * 12
+
+    new_content = "X" * 12
+
+    path = write_document(
+        root,
+        document_id,
+        old_content,
+    )
+
+    # 1. Configure storage batching
+    monkeypatch.setattr(store, "_max_batch_size", 2)
+
+    # 2. Initial ingestion
+    initial_result = pipeline.ingest(root)
+
+    assert initial_result.total_chunks == 6
+
+    assert get_stored_contents(store, document_id) == {
+        "refund.md::0": "A" * 12,
+        "refund.md::1": "B" * 12,
+        "refund.md::2": "C" * 12,
+        "refund.md::3": "D" * 12,
+        "refund.md::4": "E" * 12,
+        "refund.md::5": "F" * 12,
+    }
+
+    # 3. Shorten document to one chunk
+    path.write_text(new_content, encoding="utf-8")
+
+    original_error = RuntimeError("Second delete batch failed")
+
+    # 4. Inject failure into second deletion batch
+    with monkeypatch.context() as patch:
+        delete_spy = Mock(
+            wraps=store._collection.delete,
+            side_effect=[DEFAULT, original_error],
+        )
+
+        patch.setattr(
+            store._collection,
+            "delete",
+            delete_spy,
+        )
+
+        with pytest.raises(IngestionError) as exc_info:
+            pipeline.ingest(root)
+
+        # 5. Verify error propagation
+        assert exc_info.value.__cause__ is original_error
+        assert "Deletion" in str(exc_info.value)
+        assert document_id in str(exc_info.value)
+
+        assert delete_spy.call_count == 2
+
+        assert delete_spy.call_args_list[0].kwargs["ids"] == [
+            "refund.md::1",
+            "refund.md::2",
+        ]
+
+        assert delete_spy.call_args_list[1].kwargs["ids"] == [
+            "refund.md::3",
+            "refund.md::4",
+        ]
+
+        # 6. Verify actual partially deleted database
+        assert store.count() == 4
+
+        assert get_stored_contents(store, document_id) == {
+            "refund.md::0": "X" * 12,
+            "refund.md::3": "D" * 12,
+            "refund.md::4": "E" * 12,
+            "refund.md::5": "F" * 12,
+        }
+
+    # 7. Retry ingestion
+    result = pipeline.ingest(root)
+
+    assert result == IngestionResult(
+        documents_processed=1,
+        chunks_upserted=1,
+        stale_chunks_deleted=3,
+        total_chunks=1,
+    )
+
+    # 8. Verify fully recovered database
+    assert get_stored_contents(store, document_id) == {
+        "refund.md::0": "X" * 12,
+    }
+
+    assert store.count() == 1
