@@ -58,13 +58,13 @@ class Chunk(BaseModel):
 
 class IngestionConfig(BaseModel):
     max_tokens: int = Field(default=256, ge=1, le=8191, strict=True)
-    chunk_size: int = Field(default=1000, ge=0, strict=True)
+    chunk_size: int = Field(default=1000, gt=0, strict=True)
     chunk_overlap: int = Field(default=100, ge=0, strict=True)
 
     @model_validator(mode="after")
     def validate_overlap(self) -> Self:
         if self.chunk_overlap >= self.chunk_size:
-            raise ValueError("chunk_overlap must be greater than chunk_size")
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
         return self
 
 

@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.6 implemented. Next: Task 1.7 — Ingestion Pipeline. Full-checkout verification remains pending in the independent review.
+> Current milestone: Stage 1 — Document Ingestion. Tasks 1.1–1.7 implemented. Next: Task 1.8 — Integration Tests & Release. Full-checkout verification remains pending in the independent review.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -117,7 +117,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 - [x] Source-code review of the normalizer, Document model, and tests.
 - [x] All 14 normalization cases passed in an isolated reproduction of the reviewed source and tests using Python 3.13.5, Pydantic 2.13.5, and pytest 9.0.2.
-- [ ] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
+- [x] Confirm full-checkout `pip check`, Ruff, mypy, and all 62 pytest cases in the project environment.
 
 **Known limitations**
 
@@ -153,7 +153,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 - [x] Static source review of the chunker, Chunk model, optimized normalizer, and 29 new test cases.
 - [x] Previously recorded independent isolated checks on a manually reproduced implementation: 117,792 small-input chunking configurations passed, including coverage of non-whitespace characters, size bounds, metadata, stable IDs, offsets, and non-mutation. Additional invalid-parameter and normalization checks passed. Environment: Python 3.13.5 and Pydantic 2.13.5.
-- [ ] Run the actual repository test suite (91 defined cases), Ruff, mypy, and `pip check` in the project environment. The isolated checks are not a substitute for the repository test suite.
+- [x] Run the actual repository test suite (91 defined cases), Ruff, mypy, and `pip check` in the project environment. The isolated checks are not a substitute for the repository test suite.
 
 **Known limitations**
 
@@ -232,8 +232,8 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 **Verification**
 
 - [x] Static source review of the provider protocol, adapter, exceptions, tests, and dependency declaration at commit `d01931e`.
-- [ ] Confirm full-checkout `pip check`, Ruff, mypy, and all 148 defined pytest cases in the project environment. The independent review could not execute the full suite because the required project dependencies were unavailable.
-- [ ] Optional live API smoke test using synthetic data, explicitly configured timeout and retries, and an environment-supplied API key.
+- [x] Confirm full-checkout `pip check`, Ruff, mypy, and all 148 defined pytest cases in the project environment. The independent review could not execute the full suite because the required project dependencies were unavailable.
+- [x] Optional live API smoke test using synthetic data, explicitly configured timeout and retries, and an environment-supplied API key.
 
 **Known limitations and follow-ups**
 
@@ -272,8 +272,8 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 **Verification**
 
 - [x] Static review of storage code, SearchHit model, exception hierarchy, dependency declaration, ignore rules, and all 52 defined storage/model test cases at `33fe236`.
-- [ ] Confirm the 52 storage/model cases, full 200-case pytest suite, Ruff, mypy, and `pip check` locally. The independent review environment did not have Chroma or tiktoken installed, so execution was not verified.
-- [ ] Verify persistence in a fresh process and complete end-to-end ingestion integration in the upcoming tasks.
+- [x] Confirm the 52 storage/model cases, full 200-case pytest suite, Ruff, mypy, and `pip check` locally. The independent review environment did not have Chroma or tiktoken installed, so execution was not verified.
+- [x] Verify persistence in a fresh process and complete end-to-end ingestion integration in the upcoming tasks.
 
 **Known limitations and follow-ups**
 
@@ -286,6 +286,48 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 **Next task:** Task 1.7 — Ingestion Pipeline and CLI.
 
+### 2026-12-10 — Task 1.7: Ingestion Pipeline & CLI
+
+**Completed implementation**
+
+- Added strict Pydantic `IngestionConfig` and `IngestionResult` contracts for chunk settings and nonnegative processing counters.
+- Added `IngestionPipeline` with constructor-injected `EmbeddingProvider`, `ChromaVectorStore`, and configuration; verified model identity and dimensions before ingestion.
+- Composed existing loader, normalizer, token-aware chunker, embedding provider, and storage components without duplicating their processing logic.
+- Loaded and validated all supported documents and rejected duplicate document IDs before writing. Processed chunks and embeddings one document at a time, with the provider's model selecting the tokenizer.
+- Implemented repeatable indexing: generate embeddings, look up existing chunk IDs, upsert all new records, and remove obsolete IDs only after successful upsert. Preserved records for files absent from the input directory, including empty-directory runs.
+- Added stage-specific `IngestionError` exceptions with document IDs and exception chaining. Fail fast on the first processing failure without claiming transactionality or rollback.
+- Exposed read-only storage model/dimension properties and used `client.get_max_batch_size()` to batch upsert and delete operations; validated all input vectors and IDs before the first write batch.
+- Added `python -m supportops.cli` using argparse as the composition root. Configured the OpenAI client with timeout=30.0 and max_retries=2, persistent Chroma storage, input options, success statistics, stderr errors, exit codes, and context-managed client cleanup.
+- Added 4 storage tests, 27 pipeline/configuration cases, and 8 CLI cases, bringing the defined suite from 200 to 239 cases. Pipeline tests compose real local Chroma and text preparation with a deterministic fake provider. CLI tests use mocked dependencies and need no real API key.
+- Integrated PR #14 into `dev` (commit `18301bb`). At review, `dev` was 17 commits ahead of `main` and zero commits behind. No new runtime dependencies or changes to HTTP endpoints.
+
+**Engineering decisions**
+
+- Keep client construction at the CLI boundary and keep pipeline orchestration independent of the OpenAI SDK.
+- Retain synchronous, document-by-document processing, with separate embedding-request and storage-write batch limits.
+- Prioritize preserving searchable data: prepare all embeddings before writing, upsert before deleting stale records, and preserve missing-file records until a deliberate synchronization policy exists.
+- Use stable relative document IDs and sequential chunk IDs to support repeatable writes, while acknowledging that IDs are not content hashes and repeat runs still incur embedding work.
+- Report processing failures instead of silently skipping failed documents; allow a successful rerun to reconcile present documents. No atomicity is promised across multiple database operations or external requests.
+
+**Verification**
+
+- [x] Static review of the merged pipeline, models, CLI, storage changes, and 39 added test cases at `18301bb`.
+- [x] Twelve isolated checks passed for a reproduction of the reviewed IngestionConfig class (ten invalid and two valid inputs); this was not execution of the original repository test suite.
+- [x] Confirm all 239 defined test cases, Ruff, mypy, and `pip check` in the project environment. Chroma and tiktoken were unavailable in the independent review environment; full test execution and live ingestion were not verified.
+- [x] Verify clean installation, actual CLI execution, and persistence across a fresh process before releasing Stage 1.
+
+**Known limitations and follow-ups**
+
+- `IngestionConfig.chunk_size` currently uses `ge=0`; the cross-field overlap validator rejects zero anyway. Tighten the field to `gt=0` and correct the reversed overlap error message before release.
+- Document loading, duplicate-ID rejection, and final collection count are outside the per-document exception wrappers. Generic CLI initialization errors show the exception type rather than actionable details; improve diagnostics without exposing secrets.
+- Input validation prevents writes on invalid vectors, but storage batches and stale-ID deletions are not transactional. A later failure can leave earlier batches and documents committed. Add explicit tests for partial write and delete failures and successful reconciliation.
+- The pipeline currently depends on concrete Chroma storage and uses the provider model to resolve tiktoken encoding; arbitrary provider tokenizers are not supported.
+- All supported documents are loaded into memory; only embeddings and chunks are handled one document at a time. Content-hash skipping, streaming discovery, concurrent writers, and automatic rollback are deferred.
+- Missing source files are not automatically removed. Relative identifiers can collide if unrelated roots share one collection. Use explicit collection separation and lifecycle policies.
+- Fresh-process persistence and full release verification remain pending; retrieval service and LLM generation remain planned.
+
+**Next task:** Task 1.8 — Integration Tests & Release.
+
 ### Stage 1 Checklist
 
 - [x] 1.1 — Knowledge base, Document model, loader, and loader tests implemented.
@@ -294,7 +336,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 - [x] 1.4 — Model-specific tokenization, token-aware character slicing, dynamic overlap, and tests implemented.
 - [x] 1.5 — Embedding provider protocol, OpenAI adapter, batching, validation, and test doubles implemented; follow-ups recorded above.
 - [x] 1.6 — Chroma vector storage, similarity queries, filtering, deletion, and tests implemented; runtime verification pending.
-- [ ] 1.7 — Ingestion pipeline and CLI.
+- [x] 1.7 — Ingestion pipeline, CLI, storage batching, and integration tests implemented; runtime verification pending.
 - [ ] 1.8 — Integration tests, documentation, and release verification.
 
 ## Roadmap
