@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 2 — Basic RAG, Tasks 2.1 and 2.2 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.3 — Prompt Engineering & Grounding.
+> Current milestone: Stage 1 — Document Ingestion, version `0.2.0`. Implementation and local release verification complete. Next: Stage 2 — Basic RAG. Publication follows the milestone merge and annotated Git tag.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -361,9 +361,7 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - Merge `dev` into `main` with a merge commit after verification, publish `main`, and create an annotated `v0.2.0` tag at the released commit.
 - Fast-forward `dev` to the milestone merge before starting Stage 2. Git history and the remote tag are the authoritative evidence of publication; the documentation is prepared before those operations.
 
-**Publication confirmed:** annotated tag `v0.2.0` points to `de2389c`; `main` and `dev` were synchronized at that commit before Stage 2 development.
-
-**Next task at this milestone:** Stage 2.1 — Query Embedding & Retrieval Service.
+**Next task:** Stage 2.1 — Query Embedding & Retrieval Service.
 
 ### Stage 1 Checklist
 
@@ -376,105 +374,13 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - [x] Ingestion pipeline, CLI, storage batching, and integration tests implemented.
 - [x] Failure recovery, cross-process persistence, documentation, version `0.2.0`, and local release verification.
 
-## Stage 2 — Basic RAG
-
-### 2026-12-15 to 2026-12-16 — Task 2.1: Query Embedding & Retrieval Service
-
-**Completed implementation**
-
-- Introduced `supportops.storage.protocols.VectorSearchStore`, a narrow structural protocol exposing read-only model/dimension properties and vector search.
-- Implemented `supportops.services.retrieval.RetrievalService` with constructor-injected `EmbeddingProvider` and `VectorSearchStore`; verified model identity and dimensions before external calls.
-- Validated and trimmed query text (1–2000 characters), strictly validated `top_k` (1–20, excluding `bool`), and validated optional nonblank category filters before generating embeddings.
-- Generated one query embedding via `embed_text()` and forwarded the returned vector, top-k, and category to `store.query()`; preserved returned SearchHit order, distances, and metadata.
-- Added `RetrievalError` in `supportops.services.exceptions`; translated `EmbeddingError` and vector-search exceptions using stage-specific messages and exception chaining. Preserved provider input `ValueError` and distinguished empty results from failures.
-- Added `tests/test_retrieval_service.py` with 36 defined cases: 3 constructor compatibility, 19 input validation, 4 successful retrieval, 5 error handling, and 5 real local Chroma integration cases. Total defined suite: 278 cases.
-- Used spec-constrained mocks, call assertions, exception injection, and a deterministic three-dimensional fake embedding provider for tests without paid API requests.
-- Integrated the implementation into `dev` at commit `7d372a1` (four new files). At review, `dev` was one commit ahead of `main` and zero behind. No new runtime dependencies or changes to existing HTTP contracts.
-
-**Engineering decisions**
-
-- Depend on the minimum read-only storage protocol rather than concrete Chroma storage; keep write operations outside the retrieval interface.
-- Reuse Stage 1 embedding and vector search implementations rather than duplicate their validation or storage logic.
-- Keep synchronous execution, preserve ranking, and defer distance thresholds, deduplication, context construction, and generation to later tasks.
-- Distinguish successful empty results from operational failures, preserve original exception causes, and avoid calling the vector store after embedding failure.
-- Omit an extra pre-embedding collection count; an empty collection may still incur an embedding request.
-
-**Verification**
-
-- [x] Reviewed the four merged source/test files and branch comparison at `7d372a1`.
-- [x] Reviewed constructor validation, input boundaries, dependency forwarding, result preservation, exception chaining, and real local Chroma integration scenarios.
-- [x] Maintainer confirmed that local tests passed on 2026-12-16. The suite defines 278 cases; exact pytest output was not provided, and no independent full-suite execution or GitHub Actions result is available for the reviewed commit.
-- [x] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.1 have not been individually provided.
-
-**Known limitations and follow-ups**
-
-- `ChatRequest` and `RetrievalService` duplicate some validation limits; consider shared rules during HTTP integration.
-- `store.query()` failures are caught broadly because the current storage adapter has no dedicated application-level exception hierarchy. Consider a narrower contract later.
-- The service is synchronous; no retrieval caching, distance threshold, reranking, or production-scale ANN benchmark is implemented.
-- Synthetic fixtures verify orchestration and search behavior, not real-world embedding quality or grounded answer accuracy.
-- `POST /chat` still returns a fixed response. Context construction, LLM generation, citation validation, and abstention remain planned.
-
-**Next task:** Task 2.2 — Context Construction & Token Budget.
-
-### 2026-12-16 — Task 2.2: Context Construction & Token Budget
-
-**Completed implementation**
-
-- Added `supportops.context` with `ContextResult` and `ContextBuilder` in separate model and builder modules.
-- Implemented strict nonnegative token-count validation and cross-field empty/nonempty consistency in `ContextResult` without invoking the tokenizer from the model.
-- Validated a trimmed nonblank tokenizer model and a positive integer `max_tokens` (default 2000); rejected boolean and other invalid types. Resolved the tokenizer in the constructor and chained unknown-model errors from `KeyError`.
-- Reused model-specific `count_tokens()` from the ingestion tokenizer module. Counted the entire candidate context, including numbered source headers and separators, before accepting each block.
-- Implemented first-occurrence deduplication by `chunk_id`, ordered greedy selection and skip-oversized behavior. A repeated ID is skipped even when its first occurrence did not fit the budget.
-- Preserved original ranking, complete chunk content, metadata and distances in selected hits. Returned sequential source labels, the full formatted context, and its exact local token count. Empty selections return empty text, an empty list and zero tokens.
-- Added `tests/test_context_builder.py` with 35 test functions and 57 defined cases: 16 constructor, 15 model-validation, 3 formatting, 10 token-budget, 5 deduplication/ranking and 8 reliability/Unicode cases. Total defined suite: 335 cases.
-- Covered exact and one-token-short budget boundaries, formatting overhead, first/middle oversized chunks, duplicate IDs after a rejected candidate, non-mutation, independent repeated builds, Unicode and literal special-token-like text using synthetic SearchHit objects and real tiktoken encodings.
-- Merged PR #18 into `dev` (`28b5f02`). At review, `dev` was three commits ahead of `main` and zero behind. No runtime dependencies or existing HTTP contracts changed.
-
-**Engineering decisions**
-
-- Separate context construction from retrieval, prompting, generation and citation validation. Keep tokenizer reuse explicit and avoid introducing a new framework.
-- Count complete candidate strings rather than summing individual token counts; this handles headers, separators and BPE boundary changes consistently with the selected local encoding.
-- Prefer complete chunks and input-order preservation to truncation or globally optimal context packing. Skip oversized candidates and continue, accepting that smaller and potentially less relevant chunks can replace omitted ones.
-- Deduplicate by stable chunk identifiers rather than document ID or text similarity. Preserve all accepted source metadata for later citation mapping.
-- Keep each build independent; use a configurable fixed context-only budget as a baseline before full-request token accounting.
-
-**Verification**
-
-- [x] Static review of the four new files, PR #18 merge and branch comparison at `28b5f02`.
-- [x] Reviewed constructor and result validation, token-count invariants, formatting, selection, deduplication, input preservation and 57 defined new test cases.
-- [x] Local pytest suite (335 defined cases) passed, maintainer-verified. The maintainer confirmed that tests are run before each implementation commit.
-- [x] Separate Ruff lint/format, mypy and pip dependency check results for Task 2.2 have not been individually confirmed.
-
-The review did not independently execute the full suite; exact local output was not supplied and GitHub Actions is not configured. Local test success is recorded separately from independent CI verification.
-
-**Known limitations and follow-ups**
-
-- The budget covers only the formatted retrieved context, not complete request framing, instructions, user messages or output reserves. Full-request budgeting is deferred to RAG integration.
-- Full-candidate tokenization repeats work; the current baseline prioritizes correctness and is reasonable for retrieval top-k of at most 20. The builder itself does not restrict input hit count.
-- Greedy skip-oversized selection is not globally optimal and may omit relevant evidence. Duplicate IDs are excluded, but text overlap and semantic duplicates remain.
-- Tokenizer resolution verifies a local mapping, not live model availability. Tokenizer vocabulary loading may require an initial network download. The tokenizer module currently resides in the ingestion package.
-- The result model validates field consistency at construction; nested models remain mutable. Exact token counts are enforced by the builder, not recalculated by the model.
-- Source formatting is not a security boundary. Prompt injection handling, grounded generation, relevance thresholds, citation validation and abstention remain planned. `POST /chat` remains a stub.
-
-**Next task:** Task 2.3 — Prompt Engineering & Grounding.
-
-### Stage 2 Checklist
-
-- [x] Task 2.1 — Query Embedding & Retrieval Service.
-- [x] Task 2.2 — Context Construction & Token Budget.
-- [ ] Task 2.3 — Prompt Engineering & Grounding.
-- [ ] Task 2.4 — OpenAI Responses API & LLM Provider.
-- [ ] Task 2.5 — Source Citations & Abstention.
-- [ ] Task 2.6 — RAG Service & POST /chat Integration.
-- [ ] Task 2.7 — Integration Tests & Release v0.3.0.
-
 ## Roadmap
 
 | Stage | Milestone | Status |
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
-| 1 | Document Ingestion | Complete; v0.2.0 published |
-| 2 | Basic RAG | In progress — Tasks 2.1 and 2.2 of 7 complete |
+| 1 | Document Ingestion | Implementation and local verification complete |
+| 2 | Basic RAG | Next |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
