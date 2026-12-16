@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 2 — Basic RAG, Tasks 2.1 and 2.2 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.3 — Prompt Engineering & Grounding.
+> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.3 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.4 — OpenAI Responses API & LLM Provider.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -404,7 +404,7 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - [x] Reviewed the four merged source/test files and branch comparison at `7d372a1`.
 - [x] Reviewed constructor validation, input boundaries, dependency forwarding, result preservation, exception chaining, and real local Chroma integration scenarios.
 - [x] Maintainer confirmed that local tests passed on 2026-12-16. The suite defines 278 cases; exact pytest output was not provided, and no independent full-suite execution or GitHub Actions result is available for the reviewed commit.
-- [x] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.1 have not been individually provided.
+- [ ] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.1 have not been individually provided.
 
 **Known limitations and follow-ups**
 
@@ -443,7 +443,7 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - [x] Static review of the four new files, PR #18 merge and branch comparison at `28b5f02`.
 - [x] Reviewed constructor and result validation, token-count invariants, formatting, selection, deduplication, input preservation and 57 defined new test cases.
 - [x] Local pytest suite (335 defined cases) passed, maintainer-verified. The maintainer confirmed that tests are run before each implementation commit.
-- [x] Separate Ruff lint/format, mypy and pip dependency check results for Task 2.2 have not been individually confirmed.
+- [ ] Separate Ruff lint/format, mypy and pip dependency check results for Task 2.2 have not been individually confirmed.
 
 The review did not independently execute the full suite; exact local output was not supplied and GitHub Actions is not configured. Local test success is recorded separately from independent CI verification.
 
@@ -458,11 +458,48 @@ The review did not independently execute the full suite; exact local output was 
 
 **Next task:** Task 2.3 — Prompt Engineering & Grounding.
 
+### 2026-12-16 — Task 2.3: Prompt Engineering & Grounding
+
+**Completed implementation**
+
+- Added `supportops.prompts` with a provider-independent `PromptResult`, a static `SUPPORT_ASSISTANT_INSTRUCTIONS` constant, and a stateless `PromptBuilder`.
+- Validated nonblank result messages without changing valid string contents; enforced trimmed query length of 1–2000 characters and the `ContextResult` input type.
+- Defined application-owned policies for scope, evidence-based factual claims, inline citations, insufficient and contradictory evidence, untrusted reference material, language and response style, and truthful action claims.
+- Serialized the dynamic question, unmodified context text, and sequential allowed source identifiers with standard-library JSON and `ensure_ascii=False`. Generated the source allowlist from selected hits instead of parsing untrusted document text.
+- Preserved empty-context handling, Unicode, special characters, input objects, deterministic behavior, and independence of consecutive calls.
+- Added `tests/test_prompt_builder.py` with 19 test functions and 38 defined cases, bringing the defined suite to 373. Tests exercise result validation, input boundaries, JSON structure, source identifiers, direct and indirect injection containment at the serialization boundary, round-tripping, Unicode, non-mutation, and deterministic builds.
+- PR #19 was originally squash-merged into `main` (`cc4c874`) instead of `dev`. The review confirmed that the reviewed tree differs from the previous `dev` revision (`aabe808`) only by the five new prompt/test files. The five prompt/test files were then integrated into `dev`, and the `main` tree was restored to the stable `v0.2.0` release without rewriting Git history. No new runtime dependencies or public API changes.
+
+**Engineering decisions**
+
+- Keep provider-specific message conversion in the future LLM adapter, not in the prompt builder.
+- Separate trusted static instructions from dynamic user/document data. Use standard serialization instead of manual interpolation into JSON or privileged messages.
+- Derive the allowed source list from selected hits; do not trust source markers embedded in document text.
+- Define abstention and citation instructions now, while deferring programmatic enforcement and model evaluation to later tasks.
+- Keep the builder stateless and independent of external services. Treat serialized user data as untrusted even when it is valid JSON.
+
+**Verification**
+
+- [x] Reviewed PR #19, commit `cc4c874`, the five new files, and exact tree differences from the previous `dev` revision.
+- [x] Reviewed the developer policy, strict query boundaries, source allowlist, empty context, JSON round-trip, and test scenarios.
+- [x] Local pytest passed, maintainer-reported; the maintainer confirms tests are run before each implementation commit. The current suite defines 373 cases. Exact command output and independent CI execution are unavailable in this review.
+- [ ] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.3 have not been individually confirmed.
+
+**Known limitations and follow-ups**
+
+- The builder verifies input types but assumes the internal `ContextResult` has consistent source text and selected-hit ordering. Synthetic unit-test contexts use placeholder token counts; add real ContextBuilder-to-PromptBuilder integration tests in Task 2.7.
+- Valid JSON and separate instructions protect serialization boundaries, not guaranteed model behavior. Fake allowed source labels within document text, semantic misattribution, unsupported claims, and adversarial behavior still need downstream validation and evaluation.
+- Prompt rules do not enforce permissions or tool confirmation. These must be enforced by the application before any side effect.
+- The context budget is not the full request budget; account for prompt serialization, instructions, request framing and reserved output tokens during integration.
+- `POST /chat` remains a stub. LLM generation, citation validation, and programmatic abstention remain planned.
+
+**Next task:** Task 2.4 — OpenAI Responses API & LLM Provider.
+
 ### Stage 2 Checklist
 
 - [x] Task 2.1 — Query Embedding & Retrieval Service.
 - [x] Task 2.2 — Context Construction & Token Budget.
-- [ ] Task 2.3 — Prompt Engineering & Grounding.
+- [x] Task 2.3 — Prompt Engineering & Grounding.
 - [ ] Task 2.4 — OpenAI Responses API & LLM Provider.
 - [ ] Task 2.5 — Source Citations & Abstention.
 - [ ] Task 2.6 — RAG Service & POST /chat Integration.
@@ -474,7 +511,7 @@ The review did not independently execute the full suite; exact local output was 
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
 | 1 | Document Ingestion | Complete; v0.2.0 published |
-| 2 | Basic RAG | In progress — Tasks 2.1 and 2.2 of 7 complete |
+| 2 | Basic RAG | In progress — Tasks 2.1–2.3 of 7 complete |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
