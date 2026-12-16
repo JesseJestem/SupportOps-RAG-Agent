@@ -5,7 +5,8 @@
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
 > **Version:** `0.2.0` — Stage 1 (Document Ingestion) implementation and local release verification complete.
-> **Next milestone:** Stage 2 — Basic RAG: query embedding, retrieval, context construction, and grounded answers.
+> **Current development:** Stage 2 — Basic RAG; Tasks 2.1 (Query Embedding & Retrieval Service) and 2.2 (Context Construction & Token Budget) complete.
+> **Next milestone:** Task 2.3 — Prompt Engineering & Grounding.
 
 ## Overview
 
@@ -43,11 +44,18 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - CLI composition root with configurable paths, chunking settings, SDK batch size, timeout, retries, and process exit codes.
 - Failure-injection integration tests verify partial upsert and delete failures, intermediate database state, exception chaining, and reconciliation after a successful rerun.
 - Cross-process persistence test verifies that an independently reopened database retains records, complete chunk metadata, cosine distances, and category filtering.
-- 242 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, 26 OpenAI adapter, 56 storage/model, 29 pipeline/configuration, 8 CLI, and 1 cross-process persistence case).
+- Read-only `VectorSearchStore` protocol and independently callable `RetrievalService`, with constructor-injected provider and store, embedding model/dimension compatibility checks, strict query/top-k/category validation, and typed ranked results.
+- Stage-specific `RetrievalError` with preserved exception causes; successful empty results are distinct from operational failures.
+- Retrieval unit tests with spec-constrained mocks and real local Chroma integration tests using a deterministic fake embedding provider.
+- Typed `ContextResult` and independently callable `ContextBuilder` with configurable model-specific token counting and a default retrieved-context budget of 2000 tokens.
+- Ordered greedy context selection, first-occurrence chunk-ID deduplication, whole-candidate token counting including source headers and separators, and oversized-chunk skipping without text truncation.
+- Sequential source labels, original chunk content and metadata preservation, and cross-field context result validation.
+- Deterministic context construction tested with real tiktoken encodings, synthetic SearchHit objects, Unicode content and exact token-budget boundaries.
+- 335 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, 26 OpenAI adapter, 56 storage/model, 29 pipeline/configuration, 8 CLI, 1 cross-process persistence, 36 retrieval service, and 57 context builder/model cases).
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
-The chat endpoint still returns a fixed response. Document preparation, embedding generation, and vector storage are independently callable and are now coordinated by the ingestion pipeline and CLI. Low-level vector search is implemented; query-text retrieval orchestration and generative LLM integration remain planned.
+The chat endpoint still returns a fixed response. Document preparation, embedding generation, and vector storage are independently callable and are now coordinated by the ingestion pipeline and CLI. Low-level vector search, standalone query-text retrieval, and token-budgeted context construction are implemented; prompt construction, generative LLM integration, citation validation, and HTTP wiring remain planned.
 
 ## Tech Stack
 
@@ -65,6 +73,8 @@ The chat endpoint still returns a fixed response. Document preparation, embeddin
 | Embeddings | OpenAI Python SDK, Embeddings API, typing.Protocol | Adapter implemented |
 | Vector database | Chroma (`chromadb>=1.0,<2`), HNSW configuration, cosine distance | Storage adapter implemented |
 | Ingestion orchestration | Python, Pydantic, argparse | Pipeline and CLI implemented |
+| Retrieval | Python, typing.Protocol, Chroma vector search | Standalone service implemented |
+| Context construction | Python, Pydantic, tiktoken | Standalone builder implemented |
 | LLM | OpenAI Responses API | Planned |
 | Containerization | Docker | Planned |
 | CI/CD | GitHub Actions | Planned |
@@ -261,6 +271,56 @@ Total indexed chunks: 28
 
 The actual counts depend on the documents, configuration and previous collection contents. `total_chunks` includes existing records not processed in the current run. The project maintainer reported successful local release checks, including the live CLI smoke test; the example counts above are illustrative, not recorded measurements.
 
+### Querying the Knowledge Base (Standalone Retrieval)
+
+After indexing the fictional knowledge base with the CLI, use the same database path, collection name, embedding model, and dimensions for retrieval. Run this example in a Python session from the repository root. A valid `OPENAI_API_KEY` is required; live query embedding may incur charges.
+
+```python
+import chromadb
+from openai import OpenAI
+
+from supportops.embeddings.openai_provider import OpenAIEmbeddingProvider
+from supportops.services.retrieval import RetrievalService
+from supportops.storage.chroma_store import ChromaVectorStore
+
+with OpenAI(timeout=30.0, max_retries=2) as client:
+    provider = OpenAIEmbeddingProvider(client)
+    store = ChromaVectorStore(
+        client=chromadb.PersistentClient(path=".chroma"),
+        embedding_model=provider.model,
+        dimensions=provider.dimensions,
+        collection_name="supportops_knowledge_base",
+    )
+    retrieval = RetrievalService(provider=provider, store=store)
+    hits = retrieval.retrieve(
+        "How can I reset my password?",
+        top_k=5,
+        category="account",
+    )
+    for hit in hits:
+        print(hit.chunk.source, hit.distance, hit.chunk.content)
+```
+
+`category` is optional and uses an exact metadata match after trimming. The method returns `list[SearchHit]`, preserving the storage adapter's order, distances, text, and metadata. It does not generate an answer or call a generative LLM. A successful search may return an empty list; an operational failure raises `RetrievalError`. This example has not been independently executed against the live API during the Task 2.1 review.
+
+### Building a Token-Budgeted Context
+
+After obtaining `hits` from the standalone retrieval example above, pass them to the context builder. The builder itself does not make embedding, database, or generative API calls. The first use of an uncached tokenizer vocabulary may require network access.
+
+```python
+from supportops.context.builder import ContextBuilder
+
+builder = ContextBuilder(model="gpt-4o-mini", max_tokens=2000)
+context = builder.build(hits)
+
+print(context.text)
+print(context.token_count)
+for hit in context.selected_hits:
+    print(hit.chunk.chunk_id, hit.chunk.source, hit.distance)
+```
+
+The model argument selects the tokenizer, not the embedding model or an active generation client. `gpt-4o-mini` is an illustrative tokenizer selection, not a commitment to the final generation model. The budget applies only to the complete formatted context string. The result preserves selected hits and their metadata in input order; skipped and duplicate chunks are omitted. An empty input, or a budget too small to fit any candidate, produces empty text, an empty selected-hit list, and zero tokens. The builder does not generate a response or validate citations. The example is illustrative; the reviewed automated tests use synthetic hits and a real tokenizer.
+
 ### Running Tests
 
 ```bash
@@ -276,11 +336,17 @@ python -m pytest tests/test_chroma_store.py -v
 python -m pytest tests/test_ingestion_pipeline.py -v
 python -m pytest tests/test_cli.py -v
 python -m pytest tests/test_persistence.py -v
+python -m pytest tests/test_retrieval_service.py -v
+python -m pytest tests/test_context_builder.py -v
 ```
 
-The suite defines 242 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, 26 OpenAI adapter cases, 56 storage/model cases, 29 pipeline/configuration cases, 8 CLI cases, and 1 cross-process persistence case. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. Storage tests include a same-process reopen; the release suite additionally launches separate writer and reader subprocesses to verify fresh-process persistence. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. Two release integration tests inject a failure into the second real Chroma upsert or deletion batch, assert the actual partially changed index, and verify successful reconciliation after a rerun. The separate persistence test uses sequential Python processes with a temporary database and synthetic vectors to verify the stored records, complete metadata, ranking, distances and filtering after process exit. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. The maintainer reported that the full release suite and quality checks passed; rerun the commands to verify your own checkout. The independent review inspected the source but did not execute the full suite.
+The suite defines 335 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, 26 OpenAI adapter cases, 56 storage/model cases, 29 pipeline/configuration cases, 8 CLI cases, 1 cross-process persistence case, 36 retrieval service cases, and 57 context builder/model cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. Storage tests include a same-process reopen; the release suite additionally launches separate writer and reader subprocesses to verify fresh-process persistence. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. Two release integration tests inject a failure into the second real Chroma upsert or deletion batch, assert the actual partially changed index, and verify successful reconciliation after a rerun. The separate persistence test uses sequential Python processes with a temporary database and synthetic vectors to verify the stored records, complete metadata, ranking, distances and filtering after process exit. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. The maintainer reported that the full release suite and quality checks passed; rerun the commands to verify your own checkout. The independent review inspected the source but did not execute the full suite.
 
-### Release Verification
+Retrieval service tests use spec-constrained mocks and a deterministic fake embedding provider with real ephemeral Chroma. They cover dependency compatibility, input normalization and bounds, exact argument forwarding, preserved SearchHit order, exception chaining, skipped vector search after embedding failure, category filters, empty results, and top-k exceeding the collection size. The maintainer confirmed that local tests passed after Task 2.1; exact command output and independent full-suite execution are unavailable.
+
+Context builder tests define 57 cases (16 constructor, 15 result-model, 3 formatting, 10 token-budget, 5 deduplication/ranking, and 8 reliability/Unicode cases). They exercise strict types, tokenizer mapping, cross-field validation, exact source formatting, full-context token counts, exact and one-token-short budgets, oversized candidates, first-occurrence deduplication even after a skipped candidate, order preservation, input non-mutation, independent builds, and literal special-token-like content. No OpenAI API or Chroma client is used by these tests. The maintainer reports that local tests pass before each implementation commit; the 335-case suite is recorded as locally passed at Task 2.2. Exact test output and independent CI execution are not available.
+
+### Release Verification (Stage 1 / v0.2.0)
 
 | Check | Stage 1 result |
 |---|---|
@@ -293,6 +359,23 @@ The suite defines 242 test cases: 28 API, schema, service, and dependency-inject
 The three new release tests are in `tests/test_ingestion_pipeline.py` and `tests/test_persistence.py`. Automated tests use local Chroma and synthetic or mocked embeddings rather than paid API requests. The first use of uncached tokenizer vocabulary may require network access. The persistence test verifies orderly process exit and reopening, not crash durability or concurrent writers. The failure tests cover specific injected failures before the second storage operation; they do not prove atomicity or recovery from every possible failure.
 
 For a clean-environment check, create a separate virtual environment, install the project with `python -m pip install -e ".[dev]"`, and run the checks below. Verify the installed version with `python -c "from importlib.metadata import version; print(version('supportops-rag-agent'))"`. For a live smoke test, run the CLI using a fresh directory under `.chroma/` with a locally configured API key. Do not commit credentials or the generated index. Dependency locking remains a later production-readiness task.
+
+### Task 2.1 Verification
+
+| Check | Result |
+|---|---|
+| Merged source and test review (`7d372a1`) | Passed |
+| Local pytest suite (278 defined cases) | Passed, maintainer-reported |
+| Separate Ruff, mypy and pip check results | Not individually confirmed for Task 2.1 |
+
+### Task 2.2 Verification
+
+| Check | Result |
+|---|---|
+| Merged source and test review (PR #18, `28b5f02`) | Passed |
+| Local pytest suite (335 defined cases) | Passed, maintainer-verified |
+| Separate Ruff lint/format, mypy and pip check results | Not individually confirmed for Task 2.2 |
+| GitHub Actions | Not configured; no independent CI result |
 
 ### Code Quality Checks
 
@@ -360,9 +443,15 @@ SupportOps-RAG-Agent/
 │   │   ├── chat.py
 │   │   ├── dependencies.py
 │   │   └── health.py
+│   ├── context/
+│   │   ├── __init__.py
+│   │   ├── builder.py
+│   │   └── models.py
 │   ├── services/
 │   │   ├── __init__.py
-│   │   └── chat.py
+│   │   ├── chat.py
+│   │   ├── exceptions.py
+│   │   └── retrieval.py
 │   ├── ingestion/
 │   │   ├── __init__.py
 │   │   ├── chunker.py
@@ -380,7 +469,8 @@ SupportOps-RAG-Agent/
 │   └── storage/
 │       ├── __init__.py
 │       ├── chroma_store.py
-│       └── models.py
+│       ├── models.py
+│       └── protocols.py
 ├── tests/
 │   ├── conftest.py
 │   ├── test_chat.py
@@ -388,6 +478,7 @@ SupportOps-RAG-Agent/
 │   ├── test_chroma_store.py
 │   ├── test_chunker.py
 │   ├── test_cli.py
+│   ├── test_context_builder.py
 │   ├── test_document_loader.py
 │   ├── test_embedding_provider.py
 │   ├── test_health.py
@@ -395,6 +486,7 @@ SupportOps-RAG-Agent/
 │   ├── test_normalizer.py
 │   ├── test_openai_embedding_provider.py
 │   ├── test_persistence.py
+│   ├── test_retrieval_service.py
 │   ├── test_token_aware_chunker.py
 │   └── test_tokenizer.py
 ├── .gitignore
@@ -404,7 +496,7 @@ SupportOps-RAG-Agent/
 └── pyproject.toml
 ```
 
-The API layer handles HTTP contracts and routing. The service layer contains application logic. The ingestion package is independent of FastAPI; its pipeline depends on the embedding provider contract and the concrete storage adapter, not the OpenAI SDK. The CLI is the composition root for the real provider and Chroma client. The embeddings package defines a provider contract, an OpenAI adapter, and application-level exceptions. The storage package wraps Chroma and defines typed search hits; it does not depend on OpenAI or FastAPI. Experiments are isolated from the application.
+The API layer handles HTTP contracts and routing. The service layer contains application logic. The ingestion package is independent of FastAPI; its pipeline depends on the embedding provider contract and the concrete storage adapter, not the OpenAI SDK. The CLI is the composition root for the real provider and Chroma client. The embeddings package defines a provider contract, an OpenAI adapter, and application-level exceptions. The storage package wraps Chroma and defines typed search hits and a read-only search protocol; it does not depend on OpenAI or FastAPI. RetrievalService uses the embedding and search protocols to orchestrate standalone query retrieval. The context package validates and formats selected SearchHit objects using the existing tokenizer without calling external AI or storage APIs. Experiments are isolated from the application.
 
 ## System Architecture
 
@@ -661,6 +753,95 @@ All result fields are strict nonnegative integers. For a present document, stale
 
 The pipeline preserves exception causes using `raise ... from exc` and stops at the first failure. Previously processed documents are not rolled back. No transaction spans external API calls, storage batches and deletion. Retry the complete ingestion after correcting the error to reconcile present documents. Concurrent writers, crash-safe versioned updates, content-hash skipping, missing-file pruning and automatic rollback are deferred.
 
+### Current query retrieval architecture (Task 2.1)
+
+```mermaid
+flowchart TD
+    Query[User query] --> Service[RetrievalService]
+    Service --> Validate[Validate and trim input]
+    Validate --> Provider[EmbeddingProvider protocol]
+    Provider --> Vector[Query embedding]
+    Vector --> Search[VectorSearchStore protocol]
+    Search --> DB[(Chroma collection)]
+    DB --> Hits[Ordered SearchHit results]
+    Provider -. EmbeddingError .-> Failure[RetrievalError]
+    Search -. Search failure .-> Failure
+```
+
+`RetrievalService` is a synchronous application service independent of FastAPI, the OpenAI SDK, and concrete Chroma storage. Its constructor accepts `EmbeddingProvider` and the read-only `VectorSearchStore` protocol. It verifies that both the model identifier and embedding dimensions match before performing any retrieval operation. `ChromaVectorStore` already structurally satisfies the protocol, so its implementation remains unchanged.
+
+| Member | Contract |
+|---|---|
+| `VectorSearchStore.embedding_model` | Read-only model identifier (`str`) |
+| `VectorSearchStore.dimensions` | Read-only embedding dimensions (`int`) |
+| `VectorSearchStore.query(embedding, top_k=5, category=None)` | Returns `list[SearchHit]` |
+| `RetrievalService.retrieve(query, top_k=5, category=None)` | Validates input, generates one query embedding, forwards search arguments, and returns ordered hits |
+
+| Parameter | Validation |
+|---|---|
+| `query` | String; trim surrounding whitespace; 1–2000 characters |
+| `top_k` | Integer excluding `bool`; 1–20 inclusive; default 5 |
+| `category` | `None` or a nonblank string after trimming; default `None` |
+
+All service input validation occurs before the embedding call. The embedding adapter remains responsible for its own token limit; the vector store validates vector dimensions, finite values, and nonzero vectors. Retrieval preserves the store's returned order and does not apply a relevance threshold, reranking, or deduplication. `top_k` is a maximum result count, not a relevance guarantee.
+
+| Outcome | Behavior |
+|---|---|
+| Incompatible model/dimensions or invalid service input | `ValueError` |
+| Provider input validation failure | Original `ValueError` propagates |
+| `EmbeddingError` from the embedding provider | `RetrievalError` with the embedding failure as `__cause__`; no vector search |
+| Exception raised by `store.query()` | `RetrievalError` with the original search exception as `__cause__` |
+| Successful search with no matches | Empty list, not an exception |
+
+The narrower search protocol separates retrieval from ingestion writes and permits different adapters or test doubles without changing application logic, provided they preserve the contract. The service does not perform a separate collection count before embedding, so an empty collection can still incur an embedding request. The existing `POST /chat` endpoint remains a stub until Task 2.6.
+
+### Current context construction architecture (Task 2.2)
+
+```mermaid
+flowchart TD
+    Hits[Ordered SearchHit results] --> Builder[ContextBuilder]
+    Model[Tokenizer model and max_tokens] --> Builder
+    Builder --> Next{Next hit?}
+    Next -->|Yes| Seen{Previously seen chunk ID?}
+    Seen -->|Yes| Next
+    Seen -->|No| Format[Record ID and format candidate block]
+    Format --> Count[Count tokens in full candidate context]
+    Count --> Fits{Within token budget?}
+    Fits -->|No| Next
+    Fits -->|Yes| Accept[Append block and selected hit]
+    Accept --> Next
+    Next -->|No| Result[Validated ContextResult]
+```
+
+The constructor validates a trimmed nonblank model name and a positive integer budget excluding `bool`. Incorrect argument types raise `TypeError`, incorrect values raise `ValueError`, and unknown tokenizer mappings raise `ValueError` chained from the original `KeyError`. The default context budget is 2000 tokens. Tokenizer resolution does not prove that a model is available through a live API.
+
+| Member | Contract |
+|---|---|
+| `ContextBuilder(model, max_tokens=2000)` | Configures a model-specific local tokenizer and context-only token limit |
+| `build(hits: list[SearchHit]) -> ContextResult` | Selects and formats complete chunks in input order within the budget |
+| `ContextResult.text` | Complete formatted context; empty string when no hit is selected |
+| `ContextResult.selected_hits` | Selected SearchHit objects, in input order, with original metadata and distances |
+| `ContextResult.token_count` | Strict nonnegative integer; exact local token count of the complete text |
+
+Each block follows this format, with numbering based on selected hits rather than input positions:
+
+```text
+[Source 1]
+Title: Password Reset
+Source: account/password_reset.md
+Chunk ID: account/password_reset.md::0
+Content:
+Example fictional support instructions.
+```
+
+Blocks are separated by two newline characters. The builder preserves content exactly and does not include retrieval distances in the formatted text. It reuses `count_tokens()` with the supplied generative tokenizer model and counts the complete candidate text, not the sum of separate blocks, because BPE token boundaries can change after concatenation. A candidate is accepted only when the count is at most `max_tokens`; rejected candidates do not change the accepted blocks, selected hits, or final token count.
+
+The greedy strategy preserves the storage adapter's original order. Deduplication uses a set of seen `chunk_id` values, recorded before the budget check: the first occurrence determines eligibility even if that occurrence is skipped. Different chunks of the same document are retained when they fit. Overlapping text, equal text under different IDs, and semantic duplicates are not eliminated. No truncation, reranking, context compression, or relevance threshold is applied. Skip-oversized may include smaller, less relevant chunks instead of a larger, more relevant one; it does not guarantee globally optimal budget utilization.
+
+The result model enforces empty/nonempty consistency across text, selected hits and token count. Actual token counting and budget enforcement belong to the builder, not the Pydantic model. Each build uses local state and does not mutate its inputs. The returned Pydantic models are not deeply immutable. Repeated tokenization of accumulated text can approach quadratic work in the number of similarly sized chunks when most fit; this is acceptable for the current retrieval service's maximum top-k of 20. The standalone builder itself does not enforce a maximum hit count.
+
+This component budgets only the retrieved context string, not the complete LLM request. Instructions, user input, message framing, output reserves and other request data must be considered separately during integration. Source labels are formatting, not a prompt-injection security boundary. Prompt construction, grounding and citation validation remain later tasks.
+
 ### Planned architecture
 
 ```mermaid
@@ -685,7 +866,7 @@ flowchart TD
     Agent --> Answer[Answer and sources]
 ```
 
-This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is implemented as a CLI independent of HTTP; the retrieval and agent portions of this diagram remain planned.
+This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is implemented as a CLI independent of HTTP; standalone retrieval and context construction are implemented, but their integration with HTTP, generative LLMs, and the agent remains planned.
 
 ## API Endpoints
 
@@ -747,12 +928,15 @@ Invalid request data returns HTTP 422. The message length constraint counts char
 - [x] Ingestion pipeline, CLI, and repeatable indexing.
 - [x] Partial-failure recovery tests, cross-process persistence test, local release checks, documentation, and package version `0.2.0`.
 
-### Stage 2 — Basic RAG
+### Stage 2 — Basic RAG (In Progress)
 
-- [ ] Query-text embedding and top-k retrieval service using the existing vector store.
-- [ ] Context construction and OpenAI Responses API integration.
-- [ ] Grounded answers, source references, and insufficient-context handling.
-- [ ] Retrieval and RAG integration tests.
+- [x] Task 2.1 — Query Embedding & Retrieval Service: query-text embedding, top-k retrieval, read-only search protocol, compatibility validation, error handling, and unit/integration tests.
+- [x] Task 2.2 — Context Construction & Token Budget: context assembly, token budgeting, chunk selection, deduplication, source metadata preservation, and unit tests.
+- [ ] Task 2.3 — Prompt Engineering & Grounding: prompt structure, evidence-based generation, and prompt-injection safeguards.
+- [ ] Task 2.4 — OpenAI Responses API & LLM Provider: provider protocol, SDK adapter, response validation, and failure handling.
+- [ ] Task 2.5 — Source Citations & Abstention: source mapping, relevance policy, and insufficient-evidence handling.
+- [ ] Task 2.6 — RAG Service & POST /chat Integration: orchestration, dependency injection, runtime configuration, and HTTP error mapping.
+- [ ] Task 2.7 — Integration Tests & Release v0.3.0: end-to-end tests, release verification, documentation, and milestone publication.
 
 ### Stage 3 — Agent & Tool Calling
 
@@ -819,7 +1003,7 @@ No RAG evaluation has been performed yet. Planned metrics:
 
 Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main` with a merge commit to preserve development history. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
 
-Milestone release procedure: commit verified documentation to `dev`, merge `dev` into `main` (not squash), run the checks on the merged revision, publish `main`, create an annotated version tag on the merged commit, and fast-forward `dev` to the released `main` before beginning the next stage. For this milestone the package version and intended tag are `0.2.0` and `v0.2.0`.
+Milestone release procedure: commit verified documentation to `dev`, merge `dev` into `main` (not squash), run the checks on the merged revision, publish `main`, create an annotated version tag on the merged commit, and fast-forward `dev` to the released `main` before beginning the next stage. Stage 1 was published as annotated tag `v0.2.0` at `de2389c`. The package remains at `0.2.0` during Stage 2 development; the next planned milestone is `v0.3.0`.
 
 ## Security & Data
 
@@ -833,7 +1017,9 @@ Milestone release procedure: commit verified documentation to `dev`, merge `dev`
 
 ## Current Limitations
 
-- No separate structure-aware parser or query-text retrieval service yet; CLI ingestion, low-level vector indexing and vector queries are implemented.
+- No separate structure-aware parser; CLI ingestion, low-level vector indexing, standalone query-text retrieval, and context construction are implemented.
+- Retrieval currently duplicates some API validation limits, wraps storage exceptions broadly, and generates a query embedding even for an empty collection. Distance thresholds and reranking are not implemented.
+- Context construction uses a fixed context-only token budget, repeated full-candidate tokenization, and greedy skipping without truncation. It removes duplicate IDs, not overlapping or semantically duplicated content. Full-request token allocation, grounding, and citation validation remain planned.
 - Text normalization does not remove internal blank lines or perform format-specific structural analysis.
 - Both chunking strategies may split words, sentences, and grapheme clusters. The token-aware strategy enforces its configured per-chunk token budget but does not guarantee maximal token utilization, optimal semantic boundaries, or the actual API model input limit.
 - Token-aware window reduction may tokenize the same text repeatedly; performance has not been benchmarked.
@@ -849,7 +1035,7 @@ Milestone release procedure: commit verified documentation to `dev`, merge `dev`
 - The CLI uses generic error output for initialization failures; more actionable diagnostics and structured logging are deferred. The maintainer reported successful release checks; exact live smoke-test counts and full-suite output were not supplied for independent verification.
 - Persistence is tested with both same-process reopening and separate sequential processes. Failure-injection tests demonstrate recovery for specific partial upsert/delete scenarios. Crash durability, concurrent-writer consistency, and ANN recall/performance at scale remain unverified. Ephemeral test collections have unique names but are not explicitly deleted after every test.
 - Extremely small or large finite Python floats can underflow or overflow when converted to the database vector representation; stronger numeric-range validation can be added if supporting arbitrary external vectors.
-- Chat returns a fixed response; ingestion is not connected to HTTP.
+- Chat returns a fixed response; ingestion, standalone retrieval, and context construction are not connected to HTTP.
 - No agent loop, tool execution, or ticket persistence.
 - No authentication, authorization, production security controls, Docker, or CI/CD yet.
 - Dependency versions are not fully locked.
