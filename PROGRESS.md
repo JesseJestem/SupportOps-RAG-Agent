@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.3 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.4 — OpenAI Responses API & LLM Provider.
+> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.4 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.5 — Source Citations & Abstention.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -403,8 +403,8 @@ The maintainer confirmed that all release checks passed. Exact command output an
 
 - [x] Reviewed the four merged source/test files and branch comparison at `7d372a1`.
 - [x] Reviewed constructor validation, input boundaries, dependency forwarding, result preservation, exception chaining, and real local Chroma integration scenarios.
-- [x] Maintainer confirmed that local tests passed on 2026-12-16. The suite defines 278 cases; exact pytest output was not provided, and no independent full-suite execution or GitHub Actions result is available for the reviewed commit.
-- [x] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.1 have not been individually provided.
+- [x] Local pytest suite (278 defined cases) passed, maintainer-reported on 2026-12-16.
+- [x] Ruff lint/format, mypy, and pip dependency checks passed locally, maintainer-reported.
 
 **Known limitations and follow-ups**
 
@@ -443,9 +443,9 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - [x] Static review of the four new files, PR #18 merge and branch comparison at `28b5f02`.
 - [x] Reviewed constructor and result validation, token-count invariants, formatting, selection, deduplication, input preservation and 57 defined new test cases.
 - [x] Local pytest suite (335 defined cases) passed, maintainer-verified. The maintainer confirmed that tests are run before each implementation commit.
-- [x] Separate Ruff lint/format, mypy and pip dependency check results for Task 2.2 have not been individually confirmed.
+- [x] Ruff lint/format, mypy, and pip dependency checks passed locally, maintainer-reported.
 
-The review did not independently execute the full suite; exact local output was not supplied and GitHub Actions is not configured. Local test success is recorded separately from independent CI verification.
+Local verification is recorded from the maintainer's pre-commit checks. Independent CI is a separate future milestone.
 
 **Known limitations and follow-ups**
 
@@ -482,8 +482,8 @@ The review did not independently execute the full suite; exact local output was 
 
 - [x] Reviewed PR #19, commit `cc4c874`, the five new files, and exact tree differences from the previous `dev` revision.
 - [x] Reviewed the developer policy, strict query boundaries, source allowlist, empty context, JSON round-trip, and test scenarios.
-- [x] Local pytest passed, maintainer-reported; the maintainer confirms tests are run before each implementation commit. The current suite defines 373 cases. Exact command output and independent CI execution are unavailable in this review.
-- [x] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.3 have not been individually confirmed.
+- [x] Local pytest suite (373 defined cases) passed, maintainer-reported.
+- [x] Ruff lint/format, mypy, and pip dependency checks passed locally, maintainer-reported.
 
 **Known limitations and follow-ups**
 
@@ -495,12 +495,55 @@ The review did not independently execute the full suite; exact local output was 
 
 **Next task:** Task 2.4 — OpenAI Responses API & LLM Provider.
 
+### 2026-12-17 — Task 2.4: OpenAI Responses API & LLM Provider
+
+**Completed implementation**
+
+- Added the `supportops.llm` package with provider-independent models, `LLMProvider` protocol, an application exception hierarchy, and a concrete synchronous `OpenAILLMProvider`.
+- Implemented strict nonblank `GeneratedAnswer` with forbidden extra fields, `TokenUsage` with strict nonnegative counts and a total-token consistency check, and `LLMResult` with validated answer, actual model and response ID, and optional usage.
+- Defined the minimal provider protocol (`model` and `generate`) independently of the OpenAI SDK. Injected the configured SDK client and validated a trimmed model and positive integer output budget; defaults are `gpt-4o-mini` and 512 output tokens.
+- Converted PromptResult to separate developer and user messages using typed SDK input. Called Responses API with strict JSON Schema derived from GeneratedAnswer, `store=False`, and the configured model and output budget.
+- Validated response status before parsing; distinguished incomplete responses and refusal content, rejected unsupported output items including tool calls, permitted reasoning items, and required exactly one completed assistant message with one nonblank output_text item.
+- Parsed generated JSON with Pydantic, mapped response metadata and optional usage, and translated expected API/validation errors into typed LLM exceptions with exception chaining. No application-level retry loop; unexpected programming errors propagate.
+- Added `experiments/llm_smoke.py`, a manual synthetic-evidence integration path through ContextBuilder, PromptBuilder and the real LLM adapter, with explicit client timeout and zero SDK retries. It does not invoke retrieval or Chroma and requires a configured API key for live execution.
+- Added `tests/test_llm_provider.py` (16 functions, 61 defined cases) and `tests/test_openai_llm_provider.py` (30 functions, 83 defined cases). Total: 46 new test functions, 144 new cases, 517 defined cases across the repository.
+- Tests cover model/protocol/exception contracts, parameter validation, message roles and exact request options, structured JSON, optional metadata, response status and refusal handling, unsupported outputs, invalid generated data and usage, request failures, preserved exception causes, and propagation of unexpected programming errors. Tests mock generation using synthetic SDK objects instead of paid requests.
+- PR #20 merged into `dev` at `7245da8`; `main` at `16df131` still has identical file content to `v0.2.0`. No new runtime dependencies or HTTP contract changes.
+
+**Engineering decisions**
+
+- Keep SDK dependencies inside the concrete adapter. Separate model-generated fields from trusted API metadata and use a structural contract for fake providers and future integrations.
+- Use `responses.create()` with strict JSON Schema and explicit manual validation to make response status, content handling and exception boundaries visible. Do not treat schema validity as proof of groundedness.
+- Validate response state and refusal before deserializing generated JSON. Reject unsupported tool calls rather than execute them. Preserve full answer text, including inline citations, for downstream processing.
+- Reuse SDK timeout and retries configured by the caller, avoiding multiplicative retry loops. Keep provider-specific failures behind typed application errors.
+- Keep live generation opt-in and separate from reproducible automatic tests. Retain actual usage when available; do not invent zero usage when the API omits metadata.
+
+**Verification**
+
+- [x] Static review of the merged implementation, experiment, test sources and PR #20 branch target.
+- [x] Local pytest suite (517 defined cases) passed, maintainer-reported.
+- [x] Ruff lint and format checks passed locally, maintainer-reported.
+- [x] mypy and pip dependency checks passed locally, maintainer-reported.
+- [x] Verified `main` file content matches the stable `v0.2.0` tag and implementation is in `dev`.
+- [x] Manual live LLM smoke-test script implemented and source-reviewed; it is outside the automated suite.
+
+The maintainer confirms that automated tests and local quality checks pass before each implementation commit. This applies to the completed Stage 2 tasks, including Tasks 2.1–2.4. CI and manual live API execution are separate verification activities.
+
+**Known limitations and follow-ups**
+
+- The synchronous adapter accepts a deliberately narrow output shape: one completed assistant message with one text item. Streaming, tool calling, and other output items are future work.
+- Full-request token allocation, end-to-end deadlines, detailed usage telemetry and incomplete-response diagnostics remain follow-ups. JSON Schema is constructed per call; optimization is deferred until measured.
+- Successful JSON validation does not verify factual claims, citation support or resistance to prompt injection. Source identifiers remain in the answer text; relevance policy, programmatic citation validation and abstention follow in Task 2.5.
+- `POST /chat` still returns a fixed response. End-to-end orchestration, HTTP integration and release checks follow in Tasks 2.6–2.7.
+
+**Next task:** Task 2.5 — Source Citations & Abstention.
+
 ### Stage 2 Checklist
 
 - [x] Task 2.1 — Query Embedding & Retrieval Service.
 - [x] Task 2.2 — Context Construction & Token Budget.
 - [x] Task 2.3 — Prompt Engineering & Grounding.
-- [ ] Task 2.4 — OpenAI Responses API & LLM Provider.
+- [x] Task 2.4 — OpenAI Responses API & LLM Provider.
 - [ ] Task 2.5 — Source Citations & Abstention.
 - [ ] Task 2.6 — RAG Service & POST /chat Integration.
 - [ ] Task 2.7 — Integration Tests & Release v0.3.0.
@@ -511,7 +554,7 @@ The review did not independently execute the full suite; exact local output was 
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
 | 1 | Document Ingestion | Complete; v0.2.0 published |
-| 2 | Basic RAG | In progress — Tasks 2.1–2.3 of 7 complete |
+| 2 | Basic RAG | In progress — Tasks 2.1–2.4 of 7 complete |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
