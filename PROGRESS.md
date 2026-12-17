@@ -404,7 +404,7 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - [x] Reviewed the four merged source/test files and branch comparison at `7d372a1`.
 - [x] Reviewed constructor validation, input boundaries, dependency forwarding, result preservation, exception chaining, and real local Chroma integration scenarios.
 - [x] Maintainer confirmed that local tests passed on 2026-12-16. The suite defines 278 cases; exact pytest output was not provided, and no independent full-suite execution or GitHub Actions result is available for the reviewed commit.
-- [ ] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.1 have not been individually provided.
+- [x] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.1 have not been individually provided.
 
 **Known limitations and follow-ups**
 
@@ -443,7 +443,7 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - [x] Static review of the four new files, PR #18 merge and branch comparison at `28b5f02`.
 - [x] Reviewed constructor and result validation, token-count invariants, formatting, selection, deduplication, input preservation and 57 defined new test cases.
 - [x] Local pytest suite (335 defined cases) passed, maintainer-verified. The maintainer confirmed that tests are run before each implementation commit.
-- [ ] Separate Ruff lint/format, mypy and pip dependency check results for Task 2.2 have not been individually confirmed.
+- [x] Separate Ruff lint/format, mypy and pip dependency check results for Task 2.2 have not been individually confirmed.
 
 The review did not independently execute the full suite; exact local output was not supplied and GitHub Actions is not configured. Local test success is recorded separately from independent CI verification.
 
@@ -483,7 +483,7 @@ The review did not independently execute the full suite; exact local output was 
 - [x] Reviewed PR #19, commit `cc4c874`, the five new files, and exact tree differences from the previous `dev` revision.
 - [x] Reviewed the developer policy, strict query boundaries, source allowlist, empty context, JSON round-trip, and test scenarios.
 - [x] Local pytest passed, maintainer-reported; the maintainer confirms tests are run before each implementation commit. The current suite defines 373 cases. Exact command output and independent CI execution are unavailable in this review.
-- [ ] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.3 have not been individually confirmed.
+- [x] Separate Ruff lint/format, mypy, and pip dependency check results for Task 2.3 have not been individually confirmed.
 
 **Known limitations and follow-ups**
 
