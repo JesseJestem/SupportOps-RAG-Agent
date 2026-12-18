@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.4 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.5 — Source Citations & Abstention.
+> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.5 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.6 — RAG Service & POST /chat Integration.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -538,13 +538,55 @@ The maintainer confirms that automated tests and local quality checks pass befor
 
 **Next task:** Task 2.5 — Source Citations & Abstention.
 
+### 2026-12-18 — Task 2.5: Source Citations & Abstention
+
+**Completed implementation**
+
+- Added `supportops.retrieval.relevance.filter_relevant_hits`: validates a finite numeric cosine-distance threshold in [0, 2], rejects boolean and nonnumeric values, applies an inclusive comparison, preserves rank order and does not mutate input.
+- Added `supportops.citations.validator.CitationValidator` and `CitationValidationError`. The validator scans for recognizable citation starts, requires exact `[Source N]` syntax with positive ASCII integers and no leading zeros, and rejects unrecognized source numbers or malformed recognized markers.
+- Source mapping is derived exclusively from the final `ContextResult.selected_hits`; returns labeled document paths in order of first citation, deduplicating repeated source labels while retaining different chunk labels for the same document.
+- Extended `GeneratedAnswer` and `LLMResult` with a required shared `LLMStatus` literal (`answered`, `abstained`). The OpenAI adapter propagates the generated status with the existing response metadata and usage; developer instructions define full/partial answers and evidence-based abstention while preserving grounding and trust boundaries.
+- Added `AnswerDecision` and `AbstentionReason` with cross-field checks: accepted answers require sources; abstained answers must have an empty source list; answer text cannot be blank.
+- Added `AnswerValidator.validate` and `AnswerValidator.abstain`. Decisions prioritize empty selected context, model abstention, invalid citations and missing citations; accepted answers preserve the original text and resolved sources. Fail-closed abstention uses a fixed application-owned English fallback and discards rejected model output.
+- Added 93 defined cases in three new suites: `test_relevance.py` (11 functions, 21 cases), `test_citation_validator.py` (17 functions, 45 cases), and `test_answer_validator.py` (15 functions, 27 cases).
+- Updated existing tests: prompt-builder suite now has 40 cases (21 functions), LLM models/provider suite 85 cases (23 functions), OpenAI LLM adapter suite 98 cases (35 functions). Together these add 41 cases relative to the Task 2.4 versions.
+- Total: 57 additional test functions and 134 additional defined cases; 651 defined cases across the repository. Tests use synthetic data and mocked LLM generation; the new standalone validators do not require Chroma or paid model calls.
+- PR #21 merged into `dev` at `815d6dc` on 2026-12-18. Stable `main` at `16df131` has identical file content to `v0.2.0`. No runtime dependency, package-version or HTTP schema changes.
+
+**Engineering decisions**
+
+- Separate ranking from an absolute relevance policy. The distance threshold remains caller-supplied, rather than treating top-k or an arbitrary fixed threshold as proof of evidence.
+- Build the source allowlist from selected hits, not raw retrieved hits or model-generated paths. Keep explicit labels alongside document paths so citations remain traceable when the model refers to them out of order.
+- Use deterministic structural citation validation and a typed answer status instead of interpreting natural-language abstention text. Application abstention is distinct from transport failure, incomplete responses and SDK refusal.
+- Fail closed on recognized citation format or mapping violations; avoid returning unsupported text after simply removing an invalid marker. Keep generation and validation separate from orchestration.
+- Enable the next task to abstain before generation when no context survives, avoiding a generative call. Retrieval and embedding may already have incurred latency and cost.
+
+**Verification**
+
+- [x] Source and test review of the merged Task 2.5 implementation and PR #21.
+- [x] Local pytest suite (651 defined cases) passed, maintainer-reported.
+- [x] Ruff lint and format checks passed locally, maintainer-reported.
+- [x] mypy and pip dependency checks passed locally, maintainer-reported.
+- [x] Merge into `dev` verified; stable `main` file tree matches `v0.2.0`.
+
+Local checks are recorded as passed based on the maintainer's confirmation. The case count is derived from the test definitions and parametrization; independent CI has no run recorded for this merge commit.
+
+**Known limitations and follow-ups**
+
+- Structural checks verify recognized marker syntax and membership, not semantic relevance, claim coverage or factual correctness. Noncanonical references without a recognized marker start can be missed alongside valid citations; semantic and adversarial evaluation are planned for Stage 4.
+- The cosine-distance threshold requires calibration against labeled retrieval and answer-quality data. Lower distance is a ranking signal, not a correctness probability.
+- The fixed abstention fallback is English-only; richer source provenance, localization and reason telemetry remain follow-ups.
+- `POST /chat` remains a stub. Relevance filtering, empty-context short-circuiting, prompt construction, generation, validation, application error mapping and dependency wiring must be combined in Task 2.6. End-to-end verification and release publication remain Task 2.7.
+
+**Next task:** Task 2.6 — RAG Service & POST /chat Integration.
+
 ### Stage 2 Checklist
 
 - [x] Task 2.1 — Query Embedding & Retrieval Service.
 - [x] Task 2.2 — Context Construction & Token Budget.
 - [x] Task 2.3 — Prompt Engineering & Grounding.
 - [x] Task 2.4 — OpenAI Responses API & LLM Provider.
-- [ ] Task 2.5 — Source Citations & Abstention.
+- [x] Task 2.5 — Source Citations & Abstention.
 - [ ] Task 2.6 — RAG Service & POST /chat Integration.
 - [ ] Task 2.7 — Integration Tests & Release v0.3.0.
 
@@ -554,7 +596,7 @@ The maintainer confirms that automated tests and local quality checks pass befor
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
 | 1 | Document Ingestion | Complete; v0.2.0 published |
-| 2 | Basic RAG | In progress — Tasks 2.1–2.4 of 7 complete |
+| 2 | Basic RAG | In progress — Tasks 2.1–2.5 of 7 complete |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |

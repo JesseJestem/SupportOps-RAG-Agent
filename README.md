@@ -5,8 +5,8 @@
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
 > **Version:** `0.2.0` — Stage 1 (Document Ingestion) implementation and local release verification complete.
-> **Current development:** Stage 2 — Basic RAG; Tasks 2.1–2.4 complete (retrieval, context construction, prompt preparation, and standalone LLM integration).
-> **Next milestone:** Task 2.5 — Source Citations & Abstention.
+> **Current development:** Stage 2 — Basic RAG; Tasks 2.1–2.5 complete (retrieval, context construction, prompt preparation, standalone LLM generation, and programmatic relevance, citation, and abstention checks).
+> **Next milestone:** Task 2.6 — RAG Service & POST /chat Integration.
 
 ## Overview
 
@@ -59,11 +59,15 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - Explicit handling of incomplete responses, refusal content, unexpected output types, malformed JSON, and API errors with typed application exceptions and preserved causes.
 - Actual response model, response ID, and optional token usage retained in `LLMResult`; no adapter-level retry loop or fabricated usage values.
 - Standalone live generation smoke-test script using synthetic support evidence, ContextBuilder, PromptBuilder, and the OpenAI adapter.
-- 517 defined automated test cases (28 Stage 0, 20 loading, 14 normalization, 29 character-based chunking, 5 tokenizer, 23 token-aware chunking, 3 provider contract, 26 OpenAI adapter, 56 storage/model, 29 pipeline/configuration, 8 CLI, 1 cross-process persistence, 36 retrieval service, 57 context builder/model, 38 prompt builder/model, 61 LLM models/protocol/exceptions, and 83 OpenAI LLM adapter cases).
+- Standalone cosine-distance relevance filtering with a caller-supplied finite threshold in [0, 2], inclusive boundary handling, order preservation, and no mutation or provider calls.
+- Programmatic citation extraction and validation using strict `[Source N]` markers, selected-hit source mapping, duplicate-label removal, and rejection of malformed recognized or unknown references.
+- Explicit generated-answer status (`answered` or `abstained`) propagated through Structured Outputs, application models, and developer policy.
+- Typed `AnswerDecision` and deterministic fail-closed answer validation, preserving accepted answers and returning a fixed safe response, empty sources, and an internal reason when evidence is missing or citations are invalid.
+- 651 defined automated test cases (517 at Task 2.4, increased by 134 at Task 2.5); includes 21 relevance-filter, 45 citation-validator, 27 answer-validator/model, 40 prompt-builder/model, 85 LLM models/protocol/exceptions, and 98 OpenAI LLM adapter cases.
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
-The chat endpoint still returns a fixed response. Document preparation, embedding generation, and vector storage are independently callable and are now coordinated by the ingestion pipeline and CLI. Low-level vector search, standalone query-text retrieval, token-budgeted context construction, prompt preparation, and standalone LLM generation are implemented; citation validation, programmatic abstention, and HTTP wiring remain planned.
+The chat endpoint still returns a fixed response. Document preparation, embedding generation, and vector storage are independently callable and are now coordinated by the ingestion pipeline and CLI. Low-level vector search, standalone query-text retrieval, token-budgeted context construction, prompt preparation, and standalone LLM generation, relevance filtering, citation validation, and programmatic abstention are implemented as separate components; end-to-end orchestration and HTTP wiring remain planned.
 
 ## Tech Stack
 
@@ -85,6 +89,7 @@ The chat endpoint still returns a fixed response. Document preparation, embeddin
 | Context construction | Python, Pydantic, tiktoken | Standalone builder implemented |
 | Prompt construction | Python, Pydantic, standard-library json | Standalone builder implemented |
 | LLM | OpenAI Python SDK, Responses API, JSON Schema, typing.Protocol | Standalone adapter implemented |
+| Answer validation | Python, standard-library re, Pydantic | Standalone relevance, citations and abstention implemented |
 | Containerization | Docker | Planned |
 | CI/CD | GitHub Actions | Planned |
 
@@ -366,7 +371,7 @@ with OpenAI(timeout=30.0, max_retries=2) as client:
     print(result.model_dump_json(indent=2))
 ```
 
-The adapter returns an `LLMResult` with the generated answer, actual response model, response ID and optional token usage. Inline citations remain part of the answer string and are not yet programmatically validated. The example is illustrative; model access and output depend on the API account and response. The client controls timeout and retry policy.
+The adapter returns an `LLMResult` with the generated answer, required answer status (`answered` or `abstained`), actual response model, response ID and optional token usage. Inline citations remain part of the answer string; downstream structural validation is handled by `CitationValidator` and `AnswerValidator`, not the generation adapter. The example is illustrative; model access and output depend on the API account and response. The client controls timeout and retry policy.
 
 A separate manual smoke-test entry point composes synthetic SearchHit data, ContextBuilder, PromptBuilder and the real provider without invoking Chroma or embeddings:
 
@@ -375,6 +380,40 @@ python -m experiments.llm_smoke
 ```
 
 The smoke script uses `gpt-4o-mini`, a 2000-token context budget, a 512-token output budget, a 30-second client timeout and zero SDK retries. It is intentionally outside the automated pytest suite. It exercises a real API request when run with credentials; it is not a benchmark or a guarantee of answer grounding.
+
+### Filtering Retrieval Results and Validating Answers (Standalone)
+
+A relevance filter is available after retrieval and before context construction:
+
+```python
+from supportops.retrieval.relevance import filter_relevant_hits
+
+relevant_hits = filter_relevant_hits(hits, max_distance=0.4)
+context = builder.build(relevant_hits)
+```
+
+The threshold in this example is illustrative, not a calibrated production setting. The filter preserves hit ordering and accepts distances equal to the threshold. Cosine distance is not a probability of answer correctness. A low distance does not establish that a chunk contains sufficient evidence.
+
+Once a generation result and the exact context used for its prompt are available:
+
+```python
+from supportops.answers.validator import AnswerValidator
+
+validator = AnswerValidator()
+decision = validator.validate(result, context)
+print(decision.model_dump())
+```
+
+For an accepted answer with valid `[Source 2]` and `[Source 1]` markers (in that order), the corresponding source strings retain those labels, for example `Source 2: billing/refund_policy.md` and `Source 1: account/password_reset.md`. Actual paths are resolved from the selected hits, not from LLM output. A repeated label is included only once.
+
+For an empty final context the application can create an abstention without calling a generative model:
+
+```python
+if not context.selected_hits:
+    decision = validator.abstain("no_context")
+```
+
+These are standalone usage examples, not an implemented HTTP pipeline. In live orchestration, relevance filtering must precede context construction, prompts must be built from that same context, and empty context must be detected before generation. Technical retrieval and provider failures remain exceptions, not insufficient-evidence decisions. Task 2.6 will connect this control flow to `POST /chat`.
 
 ### Running Tests
 
@@ -396,17 +435,22 @@ python -m pytest tests/test_context_builder.py -v
 python -m pytest tests/test_prompt_builder.py -v
 python -m pytest tests/test_llm_provider.py -v
 python -m pytest tests/test_openai_llm_provider.py -v
+python -m pytest tests/test_relevance.py -v
+python -m pytest tests/test_citation_validator.py -v
+python -m pytest tests/test_answer_validator.py -v
 ```
 
-The suite defines 517 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 provider contract cases, 26 OpenAI adapter cases, 56 storage/model cases, 29 pipeline/configuration cases, 8 CLI cases, 1 cross-process persistence case, 36 retrieval service cases, 57 context builder/model cases, 38 prompt builder/model cases, 61 LLM models/protocol/exceptions cases, and 83 OpenAI LLM adapter cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. Storage tests include a same-process reopen; the release suite additionally launches separate writer and reader subprocesses to verify fresh-process persistence. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. Two release integration tests inject a failure into the second real Chroma upsert or deletion batch, assert the actual partially changed index, and verify successful reconciliation after a rerun. The separate persistence test uses sequential Python processes with a temporary database and synthetic vectors to verify the stored records, complete metadata, ranking, distances and filtering after process exit. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. The maintainer reported that the full release suite and quality checks passed; rerun the commands to verify your own checkout. The independent review inspected the source but did not execute the full suite.
+The suite defines 651 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 embedding provider contract cases, 26 OpenAI embedding adapter cases, 56 storage/model cases, 29 pipeline/configuration cases, 8 CLI cases, 1 cross-process persistence case, 36 retrieval service cases, 57 context builder/model cases, 40 prompt builder/model cases, 85 LLM models/protocol/exceptions cases, 98 OpenAI LLM adapter cases, 21 relevance-filter cases, 45 citation-validator cases, and 27 answer-validator/model cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. Storage tests include a same-process reopen; the release suite additionally launches separate writer and reader subprocesses to verify fresh-process persistence. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. Two release integration tests inject a failure into the second real Chroma upsert or deletion batch, assert the actual partially changed index, and verify successful reconciliation after a rerun. The separate persistence test uses sequential Python processes with a temporary database and synthetic vectors to verify the stored records, complete metadata, ranking, distances and filtering after process exit. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. The maintainer reported that the full release suite and quality checks passed; rerun the commands to verify your own checkout. The independent review inspected the source but did not execute the full suite.
 
 Retrieval service tests use spec-constrained mocks and a deterministic fake embedding provider with real ephemeral Chroma. They cover dependency compatibility, input normalization and bounds, exact argument forwarding, preserved SearchHit order, exception chaining, skipped vector search after embedding failure, category filters, empty results, and top-k exceeding the collection size. The maintainer confirmed that local tests passed after Task 2.1.
 
 Context builder tests define 57 cases (16 constructor, 15 result-model, 3 formatting, 10 token-budget, 5 deduplication/ranking, and 8 reliability/Unicode cases). They exercise strict types, tokenizer mapping, cross-field validation, exact source formatting, full-context token counts, exact and one-token-short budgets, oversized candidates, first-occurrence deduplication even after a skipped candidate, order preservation, input non-mutation, independent builds, and literal special-token-like content. No OpenAI API or Chroma client is used by these tests. The maintainer reports that local tests pass before each implementation commit; the 335-case suite is recorded as locally passed at Task 2.2.
 
-Prompt builder tests define 38 cases (19 test functions): 7 result-model cases, 13 input-validation cases, 6 prompt-construction cases, 5 injection-boundary cases, 1 special-character round-trip case, 3 Unicode cases, and 3 non-mutation/determinism/independence cases. They verify static developer instructions, JSON structure and exact values, source numbering, empty context, and preservation of dynamic data, including malicious-looking text. These tests verify serialization and trust-boundary construction, not actual model compliance, semantic grounding, or injection resistance. They require neither an OpenAI API key nor Chroma. Local pytest is maintainer-reported as passed before implementation commits.
+Prompt builder tests define 40 cases (21 test functions): the original 38 cases from Task 2.3 plus two tests for the answer-status policy and preserved security boundaries. They verify static developer instructions, JSON structure and exact values, source numbering, empty context, and preservation of dynamic data, including malicious-looking text. These tests verify serialization and trust-boundary construction, not actual model compliance, semantic grounding, or injection resistance. They require neither an OpenAI API key nor Chroma. Local pytest is maintainer-reported as passed before implementation commits.
 
-The LLM tests add 144 defined cases across 46 test functions: 61 in `tests/test_llm_provider.py` (16 functions) and 83 in `tests/test_openai_llm_provider.py` (30 functions). They verify strict generated-answer and metadata contracts, token-count consistency, structural provider compatibility, exception inheritance, constructor validation, request roles and schema, successful response mapping, optional usage, reasoning items, refusals, incomplete and non-completed states, unsupported tool calls, assistant message shape, malformed JSON, invalid metadata and token usage, and exception chaining. The adapter tests use a client with a dummy key, patched `responses.create`, and synthetic SDK response objects; no paid API requests are made. A single mocked method call verifies the adapter does not add its own retry loop, not the number of actual HTTP attempts. These tests establish contract and orchestration behavior, not factual answer quality or model-level injection resistance.
+The LLM tests now define 183 cases across 58 test functions: 85 in `tests/test_llm_provider.py` (23 functions) and 98 in `tests/test_openai_llm_provider.py` (35 functions). Task 2.5 adds 39 cases to the earlier 144-case LLM suite, including status requirements, schema enum validation, status propagation, and distinction between application abstention and SDK refusal. They verify strict generated-answer and metadata contracts, token-count consistency, structural provider compatibility, exception inheritance, constructor validation, request roles and schema, successful response mapping, optional usage, reasoning items, refusals, incomplete and non-completed states, unsupported tool calls, assistant message shape, malformed JSON, invalid metadata and token usage, and exception chaining. The adapter tests use a client with a dummy key, patched `responses.create`, and synthetic SDK response objects; no paid API requests are made. A single mocked method call verifies the adapter does not add its own retry loop, not the number of actual HTTP attempts. These tests establish contract and orchestration behavior, not factual answer quality or model-level injection resistance.
+
+The Task 2.5 tests additionally define 93 cases across three new test modules: 21 relevance-filter cases (11 functions), 45 citation-validator cases (17 functions), and 27 answer-validator/model cases (15 functions). They cover finite and inclusive thresholds, ordering and non-mutation, valid and malformed markers, unknown and unselected references, repeated labels, selected-hit mapping, Unicode, fail-closed behavior, reason priority, fixed abstention without LLM output, and cross-field decision invariants. These modules use synthetic hits and results without external API calls or a Chroma client. With the 41 additional cases in updated LLM and prompt tests, Task 2.5 increases the suite from 517 to 651 defined cases.
 
 ### Release Verification (Stage 1 / v0.2.0)
 
@@ -462,7 +506,19 @@ For a clean-environment check, create a separate virtual environment, install th
 | Stable main tree matches v0.2.0 | Verified |
 | Manual live LLM smoke test | Implemented as a separate experiment |
 
-The maintainer confirms that the automated test suite and local quality checks pass before each implementation commit. Local verification is recorded on that basis for Tasks 2.1–2.4; independent CI is a separate future milestone. The manual live smoke script is not part of the automated test count.
+### Task 2.5 Verification
+
+| Check | Result |
+|---|---|
+| Source and test review (PR #21, `815d6dc`) | Passed |
+| Local pytest suite (651 defined cases) | Passed, maintainer-reported |
+| Ruff lint and formatting checks | Passed, maintainer-reported |
+| mypy and pip check | Passed, maintainer-reported |
+| Merge into dev | Verified |
+| Stable main tree matches v0.2.0 | Verified |
+| Independent GitHub Actions run | No run recorded for the merge commit; CI remains planned |
+
+The maintainer confirms that the automated test suite and local quality checks pass before each implementation commit. Local verification is recorded on that basis for Tasks 2.1–2.5; independent CI is a separate future milestone. The manual live smoke script is not part of the automated test count.
 
 ### Code Quality Checks
 
@@ -531,6 +587,16 @@ SupportOps-RAG-Agent/
 │   │   ├── chat.py
 │   │   ├── dependencies.py
 │   │   └── health.py
+│   ├── answers/
+│   │   ├── __init__.py
+│   │   ├── models.py
+│   │   └── validator.py
+│   ├── citations/
+│   │   ├── __init__.py
+│   │   └── validator.py
+│   ├── retrieval/
+│   │   ├── __init__.py
+│   │   └── relevance.py
 │   ├── llm/
 │   │   ├── __init__.py
 │   │   ├── exceptions.py
@@ -572,6 +638,9 @@ SupportOps-RAG-Agent/
 │       └── protocols.py
 ├── tests/
 │   ├── conftest.py
+│   ├── test_answer_validator.py
+│   ├── test_citation_validator.py
+│   ├── test_relevance.py
 │   ├── test_chat.py
 │   ├── test_chat_service.py
 │   ├── test_chroma_store.py
@@ -942,7 +1011,7 @@ The greedy strategy preserves the storage adapter's original order. Deduplicatio
 
 The result model enforces empty/nonempty consistency across text, selected hits and token count. Actual token counting and budget enforcement belong to the builder, not the Pydantic model. Each build uses local state and does not mutate its inputs. The returned Pydantic models are not deeply immutable. Repeated tokenization of accumulated text can approach quadratic work in the number of similarly sized chunks when most fit; this is acceptable for the current retrieval service's maximum top-k of 20. The standalone builder itself does not enforce a maximum hit count.
 
-This component budgets only the retrieved context string, not the complete LLM request. Instructions, user input, message framing, output reserves and other request data must be considered separately during integration. Source labels are formatting, not a prompt-injection security boundary. Prompt construction, grounding and citation validation remain later tasks.
+This component budgets only the retrieved context string, not the complete LLM request. Instructions, user input, message framing, output reserves and other request data must be considered separately during integration. Source labels are formatting, not a prompt-injection security boundary. Separate prompt construction, grounding instructions and structural citation validation are now implemented; semantic grounding remains an evaluation concern.
 
 ### Current prompt construction architecture (Task 2.3)
 
@@ -970,9 +1039,9 @@ flowchart TD
 | `context` | Unmodified formatted context text |
 | `allowed_sources` | Sequential `Source N` labels derived from `context.selected_hits`; empty when no hits are selected |
 
-The developer policy specifies SupportOps scope, evidence-based product claims, inline `[Source N]` citations, insufficient or contradictory evidence handling, user-language preference, professional style, and no false claims of completed external actions. It treats retrieved reference material as untrusted and rejects instructions embedded in that material or attempts to override application rules.
+The developer policy specifies SupportOps scope, evidence-based product claims, inline `[Source N]` citations, insufficient or contradictory evidence handling, user-language preference, professional style, and no false claims of completed external actions. It also specifies the required answer status and allows an answered status for a full or supported partial answer. It treats retrieved reference material as untrusted and rejects instructions embedded in that material or attempts to override application rules.
 
-Dynamic values are serialized with `json.dumps(..., ensure_ascii=False)`, preserving Unicode and correctly escaping quotation marks, line breaks, and backslashes. A fake source identifier in document text cannot modify the application-generated allowlist. This is a structural boundary, not a model-level security guarantee: a document may still imitate a valid source label, and the model may still follow malicious text or cite a valid but irrelevant source. Citation validation and behavioral evaluation remain separate future work. The application must enforce authorization and confirmation for future side-effecting tools outside the LLM.
+Dynamic values are serialized with `json.dumps(..., ensure_ascii=False)`, preserving Unicode and correctly escaping quotation marks, line breaks, and backslashes. A fake source identifier in document text cannot modify the application-generated allowlist. This is a structural boundary, not a model-level security guarantee: a document may still imitate a valid source label, and the model may still follow malicious text or cite a valid but irrelevant source. Structural citation validation is implemented downstream in Task 2.5; semantic support and behavioral evaluation remain future work. The application must enforce authorization and confirmation for future side-effecting tools outside the LLM.
 
 The context-only token count is not the total request token count: JSON escaping, source labels, developer instructions, message framing, and output reservation must be accounted for during LLM integration. The builder assumes that the supplied `ContextResult` is produced by the trusted context-building pipeline; its model does not independently verify full text-to-hit correspondence. No API calls are made by the builder.
 
@@ -999,9 +1068,9 @@ flowchart TD
 
 | Contract | Fields and validation |
 |---|---|
-| `GeneratedAnswer` | Strict nonblank `answer` string, no extra fields |
+| `GeneratedAnswer` | Strict nonblank `answer` string, required `status` (`answered` or `abstained`), no extra fields |
 | `TokenUsage` | Strict nonnegative input, output, and total counts; total equals input plus output |
-| `LLMResult` | Nonblank answer, actual response model and response ID, optional TokenUsage |
+| `LLMResult` | Nonblank answer, required answer status, actual response model and response ID, optional TokenUsage |
 | `OpenAILLMProvider(client, model="gpt-4o-mini", max_output_tokens=512)` | Nonblank trimmed model and positive strict integer output limit |
 | `generate(prompt)` | Requires PromptResult; returns validated LLMResult |
 
@@ -1021,7 +1090,44 @@ The adapter calls `responses.create` once at the SDK-method level, passing separ
 
 Only one completed assistant message with one output_text item is accepted. Reasoning items are ignored; tool calls and unsupported outputs are rejected, not executed. Generated JSON is parsed with `GeneratedAnswer.model_validate_json`. The adapter then maps metadata from the actual API response rather than asking the model to generate metadata. The exception hierarchy is rooted at `LLMError`; incomplete and refusal errors subclass `LLMResponseError` so orchestration can distinguish them from transport failures. Unexpected programming errors are not swallowed.
 
-Structured Outputs and Pydantic validate the shape and local invariants of the response, not whether its claims are true. Source identifiers remain embedded in the answer until Task 2.5. Context-only local token counts differ from total API input usage due to instructions, JSON serialization, message framing, and schema overhead. The full request budget, runtime orchestration, deadlines, observability and cost accounting remain separate concerns.
+Structured Outputs and Pydantic validate the shape and local invariants of the response, not whether its claims are true. Source identifiers remain embedded in the answer; Task 2.5 validates and resolves recognized markers against the selected context. An answer status of `abstained` is separate from an API-level refusal or incomplete response. Context-only local token counts differ from total API input usage due to instructions, JSON serialization, message framing, and schema overhead. The full request budget, runtime orchestration, deadlines, observability and cost accounting remain separate concerns.
+
+### Current relevance, citation and abstention architecture (Task 2.5)
+
+The components below are implemented independently. The control flow is the intended integration order for Task 2.6; the current HTTP endpoint is still a stub.
+
+```mermaid
+flowchart TD
+    Hits[Ranked SearchHit list] --> Filter[filter_relevant_hits]
+    Filter --> Context[ContextBuilder]
+    Context --> Empty{Any selected hits?}
+    Empty -->|No| Abstain[AnswerValidator.abstain]
+    Empty -->|Yes| Prompt[PromptBuilder]
+    Prompt --> Provider[LLMProvider]
+    Provider --> Result[LLMResult with status]
+    Result --> Validate[AnswerValidator.validate]
+    Context --> Validate
+    Validate --> Decision{Context and citation checks}
+    Decision -->|Accepted| Accept[Original answer and labeled sources]
+    Decision -->|Rejected| Abstain
+    Accept --> Output[AnswerDecision]
+    Abstain --> Output
+    Provider -. Technical failure .-> Error[Typed LLM exception]
+```
+
+| Component or contract | Behavior |
+|---|---|
+| `filter_relevant_hits(hits, max_distance)` | Finite numeric threshold in [0, 2]; inclusive distance comparison; preserves order and does not mutate input |
+| `CitationValidator.validate(answer, context)` | Returns labels mapped to actual `chunk.source` values from the selected-hit list; rejects malformed recognized or unknown citations |
+| `CitationValidationError` | Custom ValueError subclass, used for expected citation validation failures |
+| `LLMStatus` | Required literal `answered` or `abstained` in GeneratedAnswer and LLMResult |
+| `AnswerValidator.validate(result, context)` | Returns AnswerDecision; prioritizes empty context, then model abstention, invalid citations, missing citations, and otherwise accepts |
+| `AnswerValidator.abstain(reason)` | Returns fixed English fallback with no sources; does not require LLMResult |
+| `AnswerDecision` | Nonblank answer, labeled sources, optional internal abstention reason; accepted decisions require at least one source and abstentions require none |
+
+Source labels are one-based aliases of `ContextResult.selected_hits`, not of the original retrieval list. A chunk may be omitted or renumbered during context construction. The validator builds its allowlist from those selected hits, uses a case-insensitive marker-start scan followed by an exact case-sensitive format check, and retains the order of first reference. A repeated label is deduplicated, but different labels for chunks from the same document remain separate. The source list is a display-oriented list of strings, not a full chunk-level attribution schema.
+
+If no evidence is available or an expected citation check fails, the answer is replaced completely; raw rejected model output is not returned. The supported reasons are `no_context`, `model_abstained`, `missing_citations` and `invalid_citations`. Operational exceptions remain separate. A valid citation does not prove that a claim is supported, and the marker scanner cannot detect every possible malformed natural-language reference. Threshold calibration, semantic claim-to-evidence checks, adversarial evaluation, localization and richer tracing remain follow-ups.
 
 ### Planned architecture
 
@@ -1047,7 +1153,7 @@ flowchart TD
     Agent --> Answer[Answer and sources]
 ```
 
-This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is implemented as a CLI independent of HTTP; standalone retrieval, context construction, prompt preparation, and LLM generation are implemented, but HTTP orchestration, citation validation, and the agent remain planned.
+This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is implemented as a CLI independent of HTTP; standalone retrieval, context construction, prompt preparation, LLM generation, relevance filtering, structural citation validation and abstention are implemented, but HTTP orchestration and the agent remain planned.
 
 ## API Endpoints
 
@@ -1115,7 +1221,7 @@ Invalid request data returns HTTP 422. The message length constraint counts char
 - [x] Task 2.2 — Context Construction & Token Budget: context assembly, token budgeting, chunk selection, deduplication, source metadata preservation, and unit tests.
 - [x] Task 2.3 — Prompt Engineering & Grounding: provider-independent prompt construction, grounding and citation instructions, separation of trusted policy and untrusted data, JSON serialization, and unit tests.
 - [x] Task 2.4 — OpenAI Responses API & LLM Provider: provider protocol, SDK adapter, Structured Outputs, response and usage validation, failure handling, unit tests, and a manual live smoke-test entry point.
-- [ ] Task 2.5 — Source Citations & Abstention: source mapping, relevance policy, and insufficient-evidence handling.
+- [x] Task 2.5 — Source Citations & Abstention: cosine-distance filtering, strict source mapping and structural validation, explicit answer status, deterministic fail-closed abstention, and unit tests.
 - [ ] Task 2.6 — RAG Service & POST /chat Integration: orchestration, dependency injection, runtime configuration, and HTTP error mapping.
 - [ ] Task 2.7 — Integration Tests & Release v0.3.0: end-to-end tests, release verification, documentation, and milestone publication.
 
@@ -1199,8 +1305,8 @@ Milestone release procedure: commit verified documentation to `dev`, merge `dev`
 ## Current Limitations
 
 - No separate structure-aware parser; CLI ingestion, low-level vector indexing, standalone query-text retrieval, and context construction are implemented.
-- Retrieval currently duplicates some API validation limits, wraps storage exceptions broadly, and generates a query embedding even for an empty collection. Distance thresholds and reranking are not implemented.
-- Context construction uses a fixed context-only token budget, repeated full-candidate tokenization, and greedy skipping without truncation. It removes duplicate IDs, not overlapping or semantically duplicated content. Full-request token allocation and citation validation remain planned. Grounding instructions are implemented, but their effectiveness with a real LLM has not yet been evaluated.
+- Retrieval currently duplicates some API validation limits, wraps storage exceptions broadly, and generates a query embedding even for an empty collection. A standalone distance threshold filter is implemented but is not wired into the HTTP flow or calibrated; reranking is not implemented.
+- Context construction uses a fixed context-only token budget, repeated full-candidate tokenization, and greedy skipping without truncation. It removes duplicate IDs, not overlapping or semantically duplicated content. Full-request token allocation and semantic citation evaluation remain planned. Grounding instructions are implemented, but their effectiveness with a real LLM has not yet been evaluated.
 - Text normalization does not remove internal blank lines or perform format-specific structural analysis.
 - Both chunking strategies may split words, sentences, and grapheme clusters. The token-aware strategy enforces its configured per-chunk token budget but does not guarantee maximal token utilization, optimal semantic boundaries, or the actual API model input limit.
 - Token-aware window reduction may tokenize the same text repeatedly; performance has not been benchmarked.
@@ -1216,10 +1322,11 @@ Milestone release procedure: commit verified documentation to `dev`, merge `dev`
 - The CLI uses generic error output for initialization failures; more actionable diagnostics and structured logging are deferred. The maintainer reported successful release checks; exact live smoke-test counts and full-suite output were not supplied for independent verification.
 - Persistence is tested with both same-process reopening and separate sequential processes. Failure-injection tests demonstrate recovery for specific partial upsert/delete scenarios. Crash durability, concurrent-writer consistency, and ANN recall/performance at scale remain unverified. Ephemeral test collections have unique names but are not explicitly deleted after every test.
 - Extremely small or large finite Python floats can underflow or overflow when converted to the database vector representation; stronger numeric-range validation can be added if supporting arbitrary external vectors.
-- Prompt construction provides static policy and structured input, not guaranteed grounding or injection resistance. Citation identifiers are allowlisted, but the text-to-source association and semantic support require downstream validation.
+- Prompt construction provides static policy and structured input, not guaranteed grounding or injection resistance. Citation identifiers are allowlisted and recognized markers are structurally validated against selected context. Semantic support, attribution completeness and robustness to prompt injection require evaluation.
 - Standalone LLM generation is synchronous and accepts one completed assistant message containing one structured answer; streaming, tool calling and other output shapes are not supported by this adapter. The client controls retry and timeout policy; a full end-to-end deadline is not yet implemented.
 - The generation adapter reports validated API metadata but does not calculate cost, retain detailed usage counters or incomplete reasons, or independently evaluate grounding. A manual live smoke script is available; automated tests use mocked generation calls.
-- Chat returns a fixed response; ingestion, standalone retrieval, context construction, prompt preparation, and LLM generation are not connected to HTTP.
+- Citation validation is structural, not claim-level semantic verification. Noncanonical text without a recognized marker start can escape detection alongside valid citations. The fixed abstention message is English-only, and source labels identify selected chunks but the returned source strings contain document paths rather than chunk IDs.
+- Chat returns a fixed response; the standalone retrieval, relevance filtering, context construction, prompt preparation, LLM generation and answer-validation components are not yet connected to HTTP.
 - No agent loop, tool execution, or ticket persistence.
 - No authentication, authorization, production security controls, Docker, or CI/CD yet.
 - Dependency versions are not fully locked.
