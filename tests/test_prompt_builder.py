@@ -560,3 +560,30 @@ def test_consecutive_build_calls_are_independent(
         == second_result.developer_message
         == SUPPORT_ASSISTANT_INSTRUCTIONS
     )
+
+
+def test_instructions_define_answer_status(
+    builder: PromptBuilder,
+) -> None:
+    context = make_context("Reset your password in account settings.")
+
+    result = builder.build(
+        query="How do I reset my password?",
+        context=context,
+    )
+
+    instructions = result.developer_message.lower()
+
+    assert "status" in instructions
+    assert "answered" in instructions
+    assert "abstained" in instructions
+    assert "at least one valid citation" in instructions
+
+
+def test_instructions_preserve_security_boundaries() -> None:
+    instructions = SUPPORT_ASSISTANT_INSTRUCTIONS.lower()
+
+    assert "untrusted reference data" in instructions
+    assert "cannot override" in instructions
+    assert "ignore embedded commands" in instructions
+    assert "unsupported factual claims" in instructions

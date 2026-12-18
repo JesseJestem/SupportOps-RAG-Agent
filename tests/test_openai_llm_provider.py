@@ -69,7 +69,7 @@ def provider(
 @pytest.fixture
 def prompt() -> PromptResult:
     return PromptResult(
-        developer_message=("Answer using the provided context."),
+        developer_message="Answer using the provided context.",
         user_message=json.dumps(
             {
                 "question": "How can I reset my password?",
@@ -111,7 +111,12 @@ def make_message(
 
 DEFAULT_ANSWER = "You can reset your password from account settings. [Source 1]"
 
-DEFAULT_JSON = json.dumps({"answer": DEFAULT_ANSWER})
+DEFAULT_JSON = json.dumps(
+    {
+        "answer": DEFAULT_ANSWER,
+        "status": "answered",
+    }
+)
 
 
 def make_response(
@@ -155,7 +160,7 @@ def test_default_configuration(
 
     provider.generate(prompt)
 
-    assert create_mock.call_args.kwargs["model"] == ("gpt-4o-mini")
+    assert create_mock.call_args.kwargs["model"] == "gpt-4o-mini"
     assert create_mock.call_args.kwargs["max_output_tokens"] == 512
 
     create_mock.assert_called_once()
@@ -181,7 +186,7 @@ def test_custom_configuration(
 
     provider.generate(prompt)
 
-    assert create_mock.call_args.kwargs["model"] == ("custom-model")
+    assert create_mock.call_args.kwargs["model"] == "custom-model"
     assert create_mock.call_args.kwargs["max_output_tokens"] == 1024
 
     create_mock.assert_called_once()
@@ -204,7 +209,7 @@ def test_model_whitespace_normalization(
 
     provider.generate(prompt)
 
-    assert create_mock.call_args.kwargs["model"] == ("gpt-4o-mini")
+    assert create_mock.call_args.kwargs["model"] == "gpt-4o-mini"
 
 
 @pytest.mark.parametrize(
@@ -353,6 +358,7 @@ def test_successful_generation(
     assert isinstance(result, LLMResult)
 
     assert result.answer == DEFAULT_ANSWER
+    assert result.status == "answered"
     assert result.model == "gpt-4o-mini-2024-07-18"
     assert result.response_id == "resp_test"
 
@@ -379,17 +385,33 @@ def test_response_without_usage(
     result = provider.generate(prompt)
 
     assert result.answer == DEFAULT_ANSWER
+    assert result.status == "answered"
     assert result.usage is None
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "status"),
     [
-        "パスワードは設定画面で変更できます。[Source 1]",
-        "Пароль можна змінити в налаштуваннях. [Source 1]",
-        "First claim. [Source 1]\nSecond claim. [Source 2]",
-        "  Original answer with whitespace. [Source 1]\n",
-        "I do not have enough information.",
+        (
+            "パスワードは設定画面で変更できます。[Source 1]",
+            "answered",
+        ),
+        (
+            "Пароль можна змінити в налаштуваннях. [Source 1]",
+            "answered",
+        ),
+        (
+            "First claim. [Source 1]\nSecond claim. [Source 2]",
+            "answered",
+        ),
+        (
+            "  Original answer with whitespace. [Source 1]\n",
+            "answered",
+        ),
+        (
+            "I do not have enough information.",
+            "abstained",
+        ),
     ],
 )
 def test_generated_answer_preserved(
@@ -397,12 +419,16 @@ def test_generated_answer_preserved(
     mocked_client: tuple[OpenAI, Mock],
     prompt: PromptResult,
     answer: str,
+    status: str,
 ) -> None:
     _, create_mock = mocked_client
 
     create_mock.return_value = make_response(
         json.dumps(
-            {"answer": answer},
+            {
+                "answer": answer,
+                "status": status,
+            },
             ensure_ascii=False,
         )
     )
@@ -410,6 +436,7 @@ def test_generated_answer_preserved(
     result = provider.generate(prompt)
 
     assert result.answer == answer
+    assert result.status == status
 
 
 def test_reasoning_item_is_ignored(
@@ -435,6 +462,7 @@ def test_reasoning_item_is_ignored(
     result = provider.generate(prompt)
 
     assert result.answer == DEFAULT_ANSWER
+    assert result.status == "answered"
 
 
 def test_openai_provider_satisfies_protocol(
@@ -451,6 +479,7 @@ def test_openai_provider_satisfies_protocol(
     result = llm_provider.generate(prompt)
 
     assert result.answer == DEFAULT_ANSWER
+    assert result.status == "answered"
 
 
 @pytest.mark.parametrize(
@@ -709,12 +738,12 @@ def test_empty_output_text_rejected(
         "{}",
         "[]",
         "null",
-        '{"answer": 123}',
-        '{"answer": true}',
-        '{"answer": null}',
-        '{"answer": ""}',
-        '{"answer": "   "}',
-        '{"answer": "Valid", "extra": true}',
+        '{"answer": 123, "status": "answered"}',
+        '{"answer": true, "status": "answered"}',
+        '{"answer": null, "status": "answered"}',
+        '{"answer": "", "status": "answered"}',
+        '{"answer": "   ", "status": "answered"}',
+        '{"answer": "Valid", "status": "answered", "extra": true}',
     ],
 )
 def test_invalid_generated_answer_rejected(
@@ -908,12 +937,174 @@ def test_unexpected_programming_error_is_not_wrapped(
     _, create_mock = mocked_client
 
     original_error = RuntimeError("Unexpected programming error")
-
     create_mock.side_effect = original_error
 
     with pytest.raises(RuntimeError) as exc_info:
         provider.generate(prompt)
 
     assert exc_info.value is original_error
+
+    create_mock.assert_called_once()
+
+
+# Task 2.5 — Answer Status Contract
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["answered", "abstained"],
+)
+def test_provider_preserves_answer_status(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+    status: str,
+) -> None:
+    _, create_mock = mocked_client
+
+    answer = DEFAULT_ANSWER if status == "answered" else "Not enough information."
+
+    create_mock.return_value = make_response(
+        text=json.dumps(
+            {
+                "answer": answer,
+                "status": status,
+            }
+        ),
+    )
+
+    result = provider.generate(prompt)
+
+    assert result.answer == answer
+    assert result.status == status
+
+    create_mock.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"answer": "Answer"},
+        {"answer": "Answer", "status": ""},
+        {"answer": "Answer", "status": "unknown"},
+        {"answer": "Answer", "status": "success"},
+        {"answer": "Answer", "status": "ANSWERED"},
+        {"answer": "Answer", "status": " answered "},
+        {"answer": "Answer", "status": None},
+        {"answer": "Answer", "status": True},
+        {"answer": "Answer", "status": 1},
+        {"status": "answered"},
+    ],
+)
+def test_provider_rejects_invalid_status_contract(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+    payload: dict[str, object],
+) -> None:
+    _, create_mock = mocked_client
+
+    create_mock.return_value = make_response(
+        text=json.dumps(payload),
+    )
+
+    with pytest.raises(LLMResponseError) as exc_info:
+        provider.generate(prompt)
+
+    assert isinstance(
+        exc_info.value.__cause__,
+        ValidationError,
+    )
+
+    create_mock.assert_called_once()
+
+
+def test_provider_requests_status_in_schema(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+    valid_response: Response,
+) -> None:
+    _, create_mock = mocked_client
+
+    create_mock.return_value = valid_response
+
+    provider.generate(prompt)
+
+    request = create_mock.call_args.kwargs
+    schema = request["text"]["format"]["schema"]
+
+    assert set(schema["required"]) == {
+        "answer",
+        "status",
+    }
+
+    assert set(schema["properties"]) == {
+        "answer",
+        "status",
+    }
+
+    assert set(schema["properties"]["status"]["enum"]) == {
+        "answered",
+        "abstained",
+    }
+
+    assert schema["additionalProperties"] is False
+    assert request["text"]["format"]["strict"] is True
+
+
+def test_abstention_preserves_response_metadata(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+) -> None:
+    _, create_mock = mocked_client
+
+    create_mock.return_value = make_response(
+        text=json.dumps(
+            {
+                "answer": "I do not have enough information.",
+                "status": "abstained",
+            }
+        ),
+        usage=make_usage(),
+    )
+
+    result = provider.generate(prompt)
+
+    assert result.status == "abstained"
+    assert result.answer == "I do not have enough information."
+    assert result.model == "gpt-4o-mini-2024-07-18"
+    assert result.response_id == "resp_test"
+
+    assert result.usage == TokenUsage(
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+    )
+
+
+def test_abstention_is_not_sdk_refusal(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+) -> None:
+    _, create_mock = mocked_client
+
+    create_mock.return_value = make_response(
+        text=json.dumps(
+            {
+                "answer": "Insufficient context.",
+                "status": "abstained",
+            }
+        ),
+        status="completed",
+    )
+
+    result = provider.generate(prompt)
+
+    assert isinstance(result, LLMResult)
+    assert result.status == "abstained"
+    assert result.answer == "Insufficient context."
 
     create_mock.assert_called_once()
