@@ -20,9 +20,13 @@ from supportops.prompts.models import PromptResult
 def test_generated_answer_preserves_text() -> None:
     answer = "  Reset your password. [Source 1]\n"
 
-    result = GeneratedAnswer(answer=answer)
+    result = GeneratedAnswer(
+        answer=answer,
+        status="answered",
+    )
 
     assert result.answer == answer
+    assert result.status == "answered"
 
 
 @pytest.mark.parametrize(
@@ -33,7 +37,10 @@ def test_generated_answer_rejects_blank_text(
     answer: str,
 ) -> None:
     with pytest.raises(ValidationError):
-        GeneratedAnswer(answer=answer)
+        GeneratedAnswer(
+            answer=answer,
+            status="answered",
+        )
 
 
 @pytest.mark.parametrize(
@@ -44,7 +51,12 @@ def test_generated_answer_rejects_invalid_type(
     answer: object,
 ) -> None:
     with pytest.raises(ValidationError):
-        GeneratedAnswer.model_validate({"answer": answer})
+        GeneratedAnswer.model_validate(
+            {
+                "answer": answer,
+                "status": "answered",
+            }
+        )
 
 
 def test_generated_answer_rejects_extra_fields() -> None:
@@ -52,6 +64,7 @@ def test_generated_answer_rejects_extra_fields() -> None:
         GeneratedAnswer.model_validate(
             {
                 "answer": "Valid answer",
+                "status": "answered",
                 "extra": True,
             }
         )
@@ -59,7 +72,11 @@ def test_generated_answer_rejects_extra_fields() -> None:
 
 def test_generated_answer_requires_answer_field() -> None:
     with pytest.raises(ValidationError):
-        GeneratedAnswer.model_validate({})
+        GeneratedAnswer.model_validate(
+            {
+                "status": "answered",
+            }
+        )
 
 
 def test_generated_answer_json_schema() -> None:
@@ -67,10 +84,75 @@ def test_generated_answer_json_schema() -> None:
 
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
-    assert schema["required"] == ["answer"]
 
-    assert set(schema["properties"]) == {"answer"}
+    assert set(schema["required"]) == {
+        "answer",
+        "status",
+    }
+
+    assert set(schema["properties"]) == {
+        "answer",
+        "status",
+    }
+
     assert schema["properties"]["answer"]["type"] == "string"
+    assert schema["properties"]["status"]["type"] == "string"
+
+    assert set(schema["properties"]["status"]["enum"]) == {
+        "answered",
+        "abstained",
+    }
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["answered", "abstained"],
+)
+def test_valid_generated_answer_status(
+    status: str,
+) -> None:
+    result = GeneratedAnswer.model_validate(
+        {
+            "answer": "Example answer",
+            "status": status,
+        }
+    )
+
+    assert result.status == status
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "",
+        "success",
+        "refused",
+        "ANSWERED",
+        " answered ",
+        True,
+        1,
+        None,
+    ],
+)
+def test_invalid_generated_answer_status(
+    status: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        GeneratedAnswer.model_validate(
+            {
+                "answer": "Example answer",
+                "status": status,
+            }
+        )
+
+
+def test_generated_answer_requires_status() -> None:
+    with pytest.raises(ValidationError):
+        GeneratedAnswer.model_validate(
+            {
+                "answer": "Example answer",
+            }
+        )
 
 
 @pytest.mark.parametrize(
@@ -147,12 +229,14 @@ def test_valid_llm_result() -> None:
 
     result = LLMResult(
         answer="Reset your password. [Source 1]",
+        status="answered",
         model="gpt-4o-mini-2024-07-18",
         response_id="resp_test",
         usage=usage,
     )
 
-    assert result.answer == ("Reset your password. [Source 1]")
+    assert result.answer == "Reset your password. [Source 1]"
+    assert result.status == "answered"
     assert result.model == "gpt-4o-mini-2024-07-18"
     assert result.response_id == "resp_test"
     assert result.usage == usage
@@ -161,6 +245,7 @@ def test_valid_llm_result() -> None:
 def test_llm_result_supports_missing_usage() -> None:
     result = LLMResult(
         answer="Valid answer",
+        status="answered",
         model="gpt-4o-mini",
         response_id="resp_test",
         usage=None,
@@ -183,6 +268,7 @@ def test_llm_result_rejects_invalid_strings(
 ) -> None:
     data: dict[str, object] = {
         "answer": "Valid answer",
+        "status": "answered",
         "model": "gpt-4o-mini",
         "response_id": "resp_test",
         "usage": None,
@@ -199,6 +285,7 @@ def test_llm_result_rejects_invalid_usage() -> None:
         LLMResult.model_validate(
             {
                 "answer": "Valid answer",
+                "status": "answered",
                 "model": "gpt-4o-mini",
                 "response_id": "resp_test",
                 "usage": {
@@ -208,6 +295,77 @@ def test_llm_result_rejects_invalid_usage() -> None:
                 },
             }
         )
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["answered", "abstained"],
+)
+def test_valid_llm_result_status(
+    status: str,
+) -> None:
+    result = LLMResult.model_validate(
+        {
+            "answer": "Example answer",
+            "status": status,
+            "model": "gpt-4o-mini",
+            "response_id": "resp_test",
+        }
+    )
+
+    assert result.status == status
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "",
+        "unknown",
+        "success",
+        "refused",
+        "ANSWERED",
+        " answered ",
+        None,
+        True,
+        1,
+    ],
+)
+def test_invalid_llm_result_status(
+    status: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        LLMResult.model_validate(
+            {
+                "answer": "Example answer",
+                "status": status,
+                "model": "gpt-4o-mini",
+                "response_id": "resp_test",
+            }
+        )
+
+
+def test_llm_result_requires_status() -> None:
+    with pytest.raises(ValidationError):
+        LLMResult.model_validate(
+            {
+                "answer": "Example answer",
+                "model": "gpt-4o-mini",
+                "response_id": "resp_test",
+            }
+        )
+
+
+def test_abstained_llm_result() -> None:
+    result = LLMResult(
+        answer="I do not have enough information.",
+        status="abstained",
+        model="gpt-4o-mini",
+        response_id="resp_test",
+    )
+
+    assert result.status == "abstained"
+    assert result.answer == "I do not have enough information."
+    assert result.usage is None
 
 
 class FakeLLMProvider:
@@ -221,6 +379,7 @@ class FakeLLMProvider:
     ) -> LLMResult:
         return LLMResult(
             answer=prompt.user_message,
+            status="answered",
             model=self.model,
             response_id="resp_fake",
             usage=None,
@@ -239,6 +398,7 @@ def test_fake_provider_satisfies_protocol() -> None:
 
     assert provider.model == "fake-llm"
     assert result.answer == "Test user message."
+    assert result.status == "answered"
     assert result.response_id == "resp_fake"
 
 

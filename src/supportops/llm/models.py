@@ -1,4 +1,4 @@
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -9,11 +9,14 @@ from pydantic import (
     model_validator,
 )
 
+LLMStatus = Literal["answered", "abstained"]
+
 
 class GeneratedAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     answer: str = Field(strict=True)
+    status: LLMStatus
 
     @field_validator("answer")
     @classmethod
@@ -37,6 +40,7 @@ class TokenUsage(BaseModel):
 
 class LLMResult(BaseModel):
     answer: str = Field(strict=True)
+    status: LLMStatus
     model: str = Field(strict=True)
     response_id: str = Field(strict=True)
     usage: TokenUsage | None = None

@@ -156,6 +156,7 @@ class OpenAILLMProvider:
         try:
             result = LLMResult(
                 answer=generated_answer.answer,
+                status=generated_answer.status,
                 model=response.model,
                 response_id=response.id,
                 usage=usage,
