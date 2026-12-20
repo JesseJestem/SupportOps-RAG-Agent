@@ -1,23 +1,23 @@
 # SupportOps RAG Agent
 
-**AI-powered support assistant with RAG, tool calling, and FastAPI**
+**FastAPI support assistant with retrieval-augmented generation and source citations**
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
 > **Version:** `0.2.0` — Stage 1 (Document Ingestion) implementation and local release verification complete.
-> **Current development:** Stage 2 — Basic RAG; Tasks 2.1–2.5 complete (retrieval, context construction, prompt preparation, standalone LLM generation, and programmatic relevance, citation, and abstention checks).
-> **Next milestone:** Task 2.6 — RAG Service & POST /chat Integration.
+> **Current development:** Stage 2 — Basic RAG. Tasks 2.1–2.6 complete on `dev`. The integrated chat API is available on this branch.
+> **Next milestone:** Task 2.7 — Integration Tests & Release v0.3.0.
 
 ## Overview
 
-The planned assistant will retrieve relevant support documentation, generate grounded answers with sources, execute validated tools, require confirmation for ticket creation, and measure retrieval and answer quality through reproducible evaluation. All knowledge-base content is fictional. The project deliberately avoids LangChain and LangGraph to make the underlying mechanisms explicit.
+The assistant retrieves fictional SupportOps documentation, generates an answer and checks its inline source references. It abstains when the selected context is empty or citations fail validation. Tool calling, confirmed mock tickets and reproducible quality evaluation are planned. The project uses plain Python components to keep each step visible and testable.
 
 ## Current Features
 
 - Installable Python package using a `src` layout and `pyproject.toml`.
-- FastAPI application with `GET /health` and a typed `POST /chat` stub.
+- FastAPI application with `GET /health` and an integrated synchronous `POST /chat` endpoint.
 - Pydantic v2 request/response validation, whitespace normalization, and strict retrieval parameter constraints.
-- Separate API routers and service layer, with request-scoped dependency injection and test overrides.
+- Application factory, lifespan-managed clients, an injectable service factory and request-local RAG data.
 - Swagger UI, ReDoc, and generated OpenAPI specification.
 - Six fictional Markdown and TXT support documents across account, billing, and troubleshooting categories.
 - Typed internal `Document` model with content validation and source metadata.
@@ -63,11 +63,11 @@ The planned assistant will retrieve relevant support documentation, generate gro
 - Programmatic citation extraction and validation using strict `[Source N]` markers, selected-hit source mapping, duplicate-label removal, and rejection of malformed recognized or unknown references.
 - Explicit generated-answer status (`answered` or `abstained`) propagated through Structured Outputs, application models, and developer policy.
 - Typed `AnswerDecision` and deterministic fail-closed answer validation, preserving accepted answers and returning a fixed safe response, empty sources, and an internal reason when evidence is missing or citations are invalid.
-- 651 defined automated test cases (517 at Task 2.4, increased by 134 at Task 2.5); includes 21 relevance-filter, 45 citation-validator, 27 answer-validator/model, 40 prompt-builder/model, 85 LLM models/protocol/exceptions, and 98 OpenAI LLM adapter cases.
+- 844 defined automated test cases across 24 modules, including 213 cases for chat HTTP behavior, orchestration, bootstrap and configuration.
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
-The chat endpoint still returns a fixed response. Document preparation, embedding generation, and vector storage are independently callable and are now coordinated by the ingestion pipeline and CLI. Low-level vector search, standalone query-text retrieval, token-budgeted context construction, prompt preparation, and standalone LLM generation, relevance filtering, citation validation, and programmatic abstention are implemented as separate components; end-to-end orchestration and HTTP wiring remain planned.
+The ingestion CLI builds a persistent Chroma index. The chat API uses that index at request time. Starting the server does not index documents.
 
 ## Tech Stack
 
@@ -100,7 +100,7 @@ The chat endpoint still returns a fixed response. Document preparation, embeddin
 - Python 3.12 or higher; development uses Python 3.13 on Windows.
 - Git and pip.
 
-No API key or external database is required to run the current HTTP application or automated tests. Live embedding and LLM generation require a valid `OPENAI_API_KEY` and network access; the first use of an uncached tokenizer vocabulary may also require network access.
+The default application requires `OPENAI_API_KEY` in the process environment at startup. Live embedding and answer generation use network access and may incur charges. Keep credentials out of source control. Automated tests use controlled providers and temporary local storage. An uncached tokenizer vocabulary may require an initial download.
 
 ### Installation
 
@@ -135,6 +135,14 @@ Editable installation makes source changes available without reinstalling. Depen
 
 ### Running the Application
 
+From the repository root on `dev`, activate the environment and configure `OPENAI_API_KEY` locally. For a new index, run the ingestion CLI once before launching the server. Repeat ingestion after changing the knowledge base.
+
+```bash
+python -m supportops.cli
+```
+
+Start the server from the same working directory so both processes resolve `.chroma` to the same location.
+
 ```bash
 python -m uvicorn supportops.main:app --reload
 ```
@@ -147,6 +155,17 @@ python -m uvicorn supportops.main:app --reload
 | Swagger UI | http://127.0.0.1:8000/docs |
 | ReDoc | http://127.0.0.1:8000/redoc |
 | OpenAPI schema | http://127.0.0.1:8000/openapi.json |
+
+Open Swagger UI and send `{"message":"How can I reset my password?","top_k":5}` to `POST /chat`. Inspect both the answer and the returned source labels. If every question produces an abstention, check that the CLI populated the same collection, then inspect the distance threshold and token budget.
+
+To exercise the service directly with three support questions and one unrelated question, run the following optional live experiment with an indexed collection and credentials.
+
+```bash
+python -m experiments.rag_smoke
+```
+
+The script prints answers and sources for manual inspection. It bypasses HTTP and has no automated quality assertions.
+
 
 ### Loading, Normalizing, and Chunking the Knowledge Base
 
@@ -413,7 +432,7 @@ if not context.selected_hits:
     decision = validator.abstain("no_context")
 ```
 
-These are standalone usage examples, not an implemented HTTP pipeline. In live orchestration, relevance filtering must precede context construction, prompts must be built from that same context, and empty context must be detected before generation. Technical retrieval and provider failures remain exceptions, not insufficient-evidence decisions. Task 2.6 will connect this control flow to `POST /chat`.
+The examples isolate individual components. In the HTTP path, ChatService builds the prompt and validates the answer with the same context. It skips generation when no selected hits remain. Operational failures propagate to the HTTP layer.
 
 ### Running Tests
 
@@ -440,7 +459,13 @@ python -m pytest tests/test_citation_validator.py -v
 python -m pytest tests/test_answer_validator.py -v
 ```
 
-The suite defines 651 test cases: 28 API, schema, service, and dependency-injection cases from Stage 0, 20 document-loading cases, 14 normalization cases, 29 character-based chunking cases, 5 tokenizer cases, 23 token-aware chunking cases, 3 embedding provider contract cases, 26 OpenAI embedding adapter cases, 56 storage/model cases, 29 pipeline/configuration cases, 8 CLI cases, 1 cross-process persistence case, 36 retrieval service cases, 57 context builder/model cases, 40 prompt builder/model cases, 85 LLM models/protocol/exceptions cases, 98 OpenAI LLM adapter cases, 21 relevance-filter cases, 45 citation-validator cases, and 27 answer-validator/model cases. Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. Storage tests include a same-process reopen; the release suite additionally launches separate writer and reader subprocesses to verify fresh-process persistence. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. Two release integration tests inject a failure into the second real Chroma upsert or deletion batch, assert the actual partially changed index, and verify successful reconciliation after a rerun. The separate persistence test uses sequential Python processes with a temporary database and synthetic vectors to verify the stored records, complete metadata, ranking, distances and filtering after process exit. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. The maintainer reported that the full release suite and quality checks passed; rerun the commands to verify your own checkout. The independent review inspected the source but did not execute the full suite.
+The suite defines 844 cases. The four Task 2.6 modules account for 213 cases. The other 20 modules account for 631 cases.
+
+```bash
+python -m pytest tests/test_chat.py tests/test_chat_service.py tests/test_config.py tests/test_bootstrap.py -v
+```
+
+Loader tests use `tmp_path` and cover metadata, UTF-8, supported formats, invalid input, recursive traversal, deterministic ordering, stable identifiers, path containment, and fail-fast behavior. Normalization tests cover line endings, NFC, compatibility characters, whitespace and Markdown preservation, invalid input, idempotency, metadata preservation, and non-mutation. Normalization and chunking tests run without filesystem or network access. Chunking tests cover sliding windows, overlaps, final boundaries, parameter validation, offsets, nonblank content, metadata, stable identifiers, Unicode, immutability, multiple documents, and model invariants. Tokenizer and token-aware chunking tests exercise model mappings, empty and Unicode text, special-token-like text, token and character limits, shrinking windows, offsets, coverage, dynamic overlap, errors, stable identifiers, non-mutation, and batch behavior. They use real tiktoken encodings, which may require a first-use vocabulary download. Embedding tests use a deterministic fake and mocked OpenAI client with SDK response objects. They exercise input validation, batching, index ordering, vector dimensions, non-finite values, and error translation without making paid API calls. Chroma tests use real local ephemeral clients and unique collection names, plus a temporary persistent directory. They cover collection configuration, repeatable upsert, metadata, ranking and distances, filters, malformed records, invalid vectors, document-scoped IDs, deletion, and finite SearchHit distances. Synthetic three-dimensional vectors avoid external embedding API calls. Storage tests include a same-process reopen; the release suite additionally launches separate writer and reader subprocesses to verify fresh-process persistence. Additional storage tests spy on real Chroma operations with a small simulated batch limit and verify pre-write validation. Pipeline tests use a temporary knowledge base, real document preparation, real Chroma, a deterministic fake embedding provider and targeted fault injection. They cover configuration, provider compatibility, duplicate IDs, repeated ingestion, document growth and shrinkage, updates, preservation of missing files, empty and missing directories, normalized text retrieval, and failure recovery. Two release integration tests inject a failure into the second real Chroma upsert or deletion batch, assert the actual partially changed index, and verify successful reconciliation after a rerun. The separate persistence test uses sequential Python processes with a temporary database and synthetic vectors to verify the stored records, complete metadata, ranking, distances and filtering after process exit. CLI tests mock construction and execution dependencies, test help without credentials, argument validation, successful output and failure exit codes. The maintainer reported that the full release suite and quality checks passed; rerun the commands to verify your own checkout. The independent review inspected the source but did not execute the full suite.
 
 Retrieval service tests use spec-constrained mocks and a deterministic fake embedding provider with real ephemeral Chroma. They cover dependency compatibility, input normalization and bounds, exact argument forwarding, preserved SearchHit order, exception chaining, skipped vector search after embedding failure, category filters, empty results, and top-k exceeding the collection size. The maintainer confirmed that local tests passed after Task 2.1.
 
@@ -518,7 +543,19 @@ For a clean-environment check, create a separate virtual environment, install th
 | Stable main tree matches v0.2.0 | Verified |
 | Independent GitHub Actions run | No run recorded for the merge commit; CI remains planned |
 
-The maintainer confirms that the automated test suite and local quality checks pass before each implementation commit. Local verification is recorded on that basis for Tasks 2.1–2.5; independent CI is a separate future milestone. The manual live smoke script is not part of the automated test count.
+### Task 2.6 Verification
+
+[PR #22](https://github.com/JesseJestem/SupportOps-RAG-Agent/pull/22) merged into `dev` at `0b87171`. The maintainer reported passing local pytest, Ruff, mypy and pip checks. The local Uvicorn log shows successful startup and HTTP 200 for a chat request.
+
+| Test module | Functions | Defined cases | Main checks |
+|---|---:|---:|---|
+| `test_chat_service.py` | 30 | 53 | Ordering, token budget, early exit, citations, failure propagation and recovery |
+| `test_chat.py` | 15 | 34 | Request validation, public responses, errors, dependency overrides and lifespan |
+| `test_config.py` | 20 | 95 | Defaults, type and range constraints, immutability and key isolation |
+| `test_bootstrap.py` | 25 | 31 | Shared clients, component wiring and cleanup after partial initialization |
+| Total | 90 | 213 | Includes parametrized cases |
+
+The full suite grew from 651 to 844 defined cases (+193). Counts come from test definitions and parametrization. Live experiments are separate. Task 2.7 will exercise the HTTP pipeline with local Chroma and controlled providers, including concurrent requests.
 
 ### Code Quality Checks
 
@@ -576,10 +613,13 @@ SupportOps-RAG-Agent/
 │   ├── __init__.py
 │   ├── async_demo.py
 │   ├── benchmark.py
-│   └── llm_smoke.py
+│   ├── llm_smoke.py
+│   └── rag_smoke.py
 ├── src/supportops/
 │   ├── __init__.py
 │   ├── main.py
+│   ├── bootstrap.py
+│   ├── config.py
 │   ├── cli.py
 │   ├── schemas.py
 │   ├── api/
@@ -641,6 +681,8 @@ SupportOps-RAG-Agent/
 │   ├── test_answer_validator.py
 │   ├── test_citation_validator.py
 │   ├── test_relevance.py
+│   ├── test_bootstrap.py
+│   ├── test_config.py
 │   ├── test_chat.py
 │   ├── test_chat_service.py
 │   ├── test_chroma_store.py
@@ -681,9 +723,39 @@ flowchart TD
     Chat --> Validation[ChatRequest validation]
     Validation --> Handler[Chat endpoint]
     Provider[get_chat_service] --> Handler
-    Handler --> Service[ChatService - fixed response]
-    Service --> Response[ChatResponse]
+    Handler --> Service[ChatService]
+    Service --> Search[Retrieve and filter]
+    Search --> Context[Build context]
+    Context --> Check{Selected hits?}
+    Check -->|No| Abstain[Safe fallback]
+    Check -->|Yes| Generate[Build prompt and generate]
+    Generate --> Validate[Validate answer and citations]
+    Validate --> Response[ChatResponse]
+    Abstain --> Response
+    Service -. Operational errors .-> Errors[HTTP 502 or 503]
 ```
+
+### Chat orchestration and runtime configuration (Task 2.6)
+
+`create_app(config=None, *, service_factory=build_chat_service)` creates the FastAPI application. Its lifespan enters the service factory context, stores one service on `app.state` and removes the reference at shutdown. Tests inject a factory that supplies a mock service without creating production clients.
+
+`build_chat_service` assembles the dependencies. Both providers share an OpenAI client. The persistent Chroma store uses the embedding provider's dimensions and model. The context builder uses the generation model's tokenizer. An `ExitStack` releases registered resources on shutdown or initialization failure, including Chroma when the client exposes a callable `close` method.
+
+`get_chat_service` supplies the shared service to the synchronous route. Each call to `generate_answer` keeps results, context, prompt and decisions in local variables. Only `answer` and `sources` cross the public response boundary.
+
+| AppConfig field | Default | Use |
+|---|---|---|
+| `chroma_path` | `.chroma` | Persistent index directory |
+| `collection_name` | `supportops_knowledge_base` | Match the ingestion collection |
+| `embedding_model` | `text-embedding-3-small` | Checked against the supported provider at startup |
+| `llm_model` | `gpt-4o-mini` | Generation and context tokenizer |
+| `max_context_tokens` | 2000 | Formatted retrieval context budget |
+| `max_output_tokens` | 512 | Generation output limit |
+| `max_distance` | 0.6 | Inclusive cosine-distance cutoff, pending calibration |
+| `timeout` | 30.0 | SDK timeout in seconds |
+| `max_retries` | 2 | SDK retry limit |
+
+Pass a validated, frozen `AppConfig` to `create_app` for programmatic overrides. The default entry point uses the values above. The OpenAI client reads credentials separately. The SDK timeout applies to provider operations and does not impose a total HTTP request deadline.
 
 ### Current document preparation
 
@@ -964,7 +1036,7 @@ All service input validation occurs before the embedding call. The embedding ada
 | Exception raised by `store.query()` | `RetrievalError` with the original search exception as `__cause__` |
 | Successful search with no matches | Empty list, not an exception |
 
-The narrower search protocol separates retrieval from ingestion writes and permits different adapters or test doubles without changing application logic, provided they preserve the contract. The service does not perform a separate collection count before embedding, so an empty collection can still incur an embedding request. The existing `POST /chat` endpoint remains a stub until Task 2.6.
+The narrower search protocol separates retrieval from ingestion writes and permits different adapters or test doubles without changing application logic, provided they preserve the contract. The service does not perform a separate collection count before embedding, so an empty collection can still incur an embedding request.
 
 ### Current context construction architecture (Task 2.2)
 
@@ -1090,11 +1162,11 @@ The adapter calls `responses.create` once at the SDK-method level, passing separ
 
 Only one completed assistant message with one output_text item is accepted. Reasoning items are ignored; tool calls and unsupported outputs are rejected, not executed. Generated JSON is parsed with `GeneratedAnswer.model_validate_json`. The adapter then maps metadata from the actual API response rather than asking the model to generate metadata. The exception hierarchy is rooted at `LLMError`; incomplete and refusal errors subclass `LLMResponseError` so orchestration can distinguish them from transport failures. Unexpected programming errors are not swallowed.
 
-Structured Outputs and Pydantic validate the shape and local invariants of the response, not whether its claims are true. Source identifiers remain embedded in the answer; Task 2.5 validates and resolves recognized markers against the selected context. An answer status of `abstained` is separate from an API-level refusal or incomplete response. Context-only local token counts differ from total API input usage due to instructions, JSON serialization, message framing, and schema overhead. The full request budget, runtime orchestration, deadlines, observability and cost accounting remain separate concerns.
+Structured Outputs and Pydantic validate the shape and local invariants of the response, not whether its claims are true. Source identifiers remain embedded in the answer; Task 2.5 validates and resolves recognized markers against the selected context. An answer status of `abstained` is separate from an API-level refusal or incomplete response. Context-only local token counts differ from total API input usage due to instructions, JSON serialization, message framing, and schema overhead. The full request budget, deadlines, observability and cost accounting remain separate concerns.
 
 ### Current relevance, citation and abstention architecture (Task 2.5)
 
-The components below are implemented independently. The control flow is the intended integration order for Task 2.6; the current HTTP endpoint is still a stub.
+Task 2.6 connects these components through ChatService. The same selected context drives prompt construction and citation validation.
 
 ```mermaid
 flowchart TD
@@ -1153,14 +1225,14 @@ flowchart TD
     Agent --> Answer[Answer and sources]
 ```
 
-This diagram is a target architecture. Ticket confirmation will be enforced in application logic, not delegated to the LLM. The initial ingestion entry point is implemented as a CLI independent of HTTP; standalone retrieval, context construction, prompt preparation, LLM generation, relevance filtering, structural citation validation and abstention are implemented, but HTTP orchestration and the agent remain planned.
+The diagram includes planned agent capabilities. The chat pipeline is operational on `dev`. Ticket creation and confirmation remain Stage 3 work.
 
 ## API Endpoints
 
 | Method | Endpoint | Status |
 |---|---|---|
 | GET | `/health` | Implemented |
-| POST | `/chat` | Implemented (stub) |
+| POST | `/chat` | Integrated RAG pipeline on `dev` |
 | POST | `/documents/ingest` | Planned; use the implemented CLI for indexing |
 | POST | `/tickets/confirm` | Planned |
 | GET | `/tickets/{id}` | Planned |
@@ -1186,13 +1258,27 @@ This is a liveness check, not external-service readiness verification.
 | `message` | string | Required; 1–2000 characters after trimming |
 | `top_k` | integer | Default 5; strict integer, 1–20 |
 
-Current HTTP 200 response:
+Illustrative HTTP 200 response. Wording and source numbers depend on the selected context.
 
 ```json
-{"answer": "Chat is not implemented yet.", "sources": []}
+{"answer":"Follow the password reset instructions. [Source 1]","sources":["Source 1: account/password_reset.md"]}
 ```
 
-Invalid request data returns HTTP 422. The message length constraint counts characters, not tokens. The endpoint does not yet perform retrieval or call an LLM.
+An abstention also returns HTTP 200.
+
+```json
+{"answer":"I don't have enough information in the knowledge base to answer this question reliably.","sources":[]}
+```
+
+| HTTP | Condition | Response |
+|---|---|---|
+| 200 | Accepted answer | Generated text and structurally validated source labels |
+| 200 | Empty context, model abstention, missing or invalid citations | Fixed fallback and empty sources |
+| 422 | Invalid request body | FastAPI validation details |
+| 502 | Invalid or incomplete upstream output, including SDK refusal | `{"detail":"Invalid response from upstream service"}` |
+| 503 | RetrievalError or LLMRequestError | `{"detail":"Service temporarily unavailable"}` |
+
+The application distinguishes a generated `abstained` status from an SDK refusal. The latter currently inherits the upstream error mapping. Unexpected programming errors propagate to the server.
 
 ## Development Roadmap
 
@@ -1222,7 +1308,7 @@ Invalid request data returns HTTP 422. The message length constraint counts char
 - [x] Task 2.3 — Prompt Engineering & Grounding: provider-independent prompt construction, grounding and citation instructions, separation of trusted policy and untrusted data, JSON serialization, and unit tests.
 - [x] Task 2.4 — OpenAI Responses API & LLM Provider: provider protocol, SDK adapter, Structured Outputs, response and usage validation, failure handling, unit tests, and a manual live smoke-test entry point.
 - [x] Task 2.5 — Source Citations & Abstention: cosine-distance filtering, strict source mapping and structural validation, explicit answer status, deterministic fail-closed abstention, and unit tests.
-- [ ] Task 2.6 — RAG Service & POST /chat Integration: orchestration, dependency injection, runtime configuration, and HTTP error mapping.
+- [x] Task 2.6 — RAG Service & POST /chat Integration: orchestration, dependency injection, runtime configuration, and HTTP error mapping.
 - [ ] Task 2.7 — Integration Tests & Release v0.3.0: end-to-end tests, release verification, documentation, and milestone publication.
 
 ### Stage 3 — Agent & Tool Calling
@@ -1305,7 +1391,7 @@ Milestone release procedure: commit verified documentation to `dev`, merge `dev`
 ## Current Limitations
 
 - No separate structure-aware parser; CLI ingestion, low-level vector indexing, standalone query-text retrieval, and context construction are implemented.
-- Retrieval currently duplicates some API validation limits, wraps storage exceptions broadly, and generates a query embedding even for an empty collection. A standalone distance threshold filter is implemented but is not wired into the HTTP flow or calibrated; reranking is not implemented.
+- Retrieval may generate a query embedding for an empty collection. The active distance cutoff requires calibration. Reranking remains planned.
 - Context construction uses a fixed context-only token budget, repeated full-candidate tokenization, and greedy skipping without truncation. It removes duplicate IDs, not overlapping or semantically duplicated content. Full-request token allocation and semantic citation evaluation remain planned. Grounding instructions are implemented, but their effectiveness with a real LLM has not yet been evaluated.
 - Text normalization does not remove internal blank lines or perform format-specific structural analysis.
 - Both chunking strategies may split words, sentences, and grapheme clusters. The token-aware strategy enforces its configured per-chunk token budget but does not guarantee maximal token utilization, optimal semantic boundaries, or the actual API model input limit.
@@ -1326,7 +1412,7 @@ Milestone release procedure: commit verified documentation to `dev`, merge `dev`
 - Standalone LLM generation is synchronous and accepts one completed assistant message containing one structured answer; streaming, tool calling and other output shapes are not supported by this adapter. The client controls retry and timeout policy; a full end-to-end deadline is not yet implemented.
 - The generation adapter reports validated API metadata but does not calculate cost, retain detailed usage counters or incomplete reasons, or independently evaluate grounding. A manual live smoke script is available; automated tests use mocked generation calls.
 - Citation validation is structural, not claim-level semantic verification. Noncanonical text without a recognized marker start can escape detection alongside valid citations. The fixed abstention message is English-only, and source labels identify selected chunks but the returned source strings contain document paths rather than chunk IDs.
-- Chat returns a fixed response; the standalone retrieval, relevance filtering, context construction, prompt preparation, LLM generation and answer-validation components are not yet connected to HTTP.
+- HTTP tests isolate the route with a controlled service. Concurrent request isolation and end-to-end HTTP tests with local Chroma remain release checks. Review the current HTTP 502 mapping for SDK refusals before release.
 - No agent loop, tool execution, or ticket persistence.
 - No authentication, authorization, production security controls, Docker, or CI/CD yet.
 - Dependency versions are not fully locked.

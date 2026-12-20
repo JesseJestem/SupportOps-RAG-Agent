@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.5 complete. Stable version `0.2.0` (Stage 1 published). Next: Task 2.6 — RAG Service & POST /chat Integration.
+> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.6 complete on `dev`. Stable release `v0.2.0`. Next: Task 2.7 — Integration Tests & Release v0.3.0.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -580,6 +580,38 @@ Local checks are recorded as passed based on the maintainer's confirmation. The 
 
 **Next task:** Task 2.6 — RAG Service & POST /chat Integration.
 
+### 2026-12-20 — Task 2.6: RAG Service & POST /chat Integration
+
+[PR #22](https://github.com/JesseJestem/SupportOps-RAG-Agent/pull/22) merged feature commit `c602489` into `dev` at `0b87171`. The stable branch remains at `16df131`. The package version stays at `0.2.0` until the Stage 2 release.
+
+**Completed implementation**
+
+- Replaced the fixed chat response with a synchronous ChatService that retrieves ranked hits, applies the inclusive distance cutoff, builds a token-budgeted context, generates an answer and validates citations against that same context.
+- Added an early return for empty selected context. This avoids prompt construction and generation even when retrieval found hits that were later filtered or skipped.
+- Kept request-specific data local to each call. The public ChatResponse exposes only answer and sources. Rejected model output is replaced by the standard fallback.
+- Added a frozen AppConfig with validated model identifiers, collection settings, token limits, distance, timeout and retry configuration. The current distance cutoff is 0.6. Credentials remain external.
+- Implemented build_chat_service with ExitStack, a shared OpenAI client, persistent Chroma, provider compatibility checks and registered cleanup on failure or shutdown. Ingestion stays separate from server startup.
+- Added create_app, an injectable service factory and lifespan management. The route obtains the application-scoped service through get_chat_service. Tests can start the app without production clients.
+- Mapped retrieval and LLM request errors to HTTP 503 and upstream response errors to HTTP 502 with generic details. Request validation returns 422. Accepted answers and application abstentions return 200.
+- Added `experiments/rag_smoke.py` for manual inspection of four questions through the service. It exercises the configured providers and index directly.
+
+**Verification**
+
+- [x] Reviewed merged implementation and tests for PR #22.
+- [x] Local pytest suite passed, maintainer-reported. The source defines 844 cases across 24 modules, up from 651 (+193).
+- [x] Local Ruff, mypy and pip checks passed, maintainer-reported.
+- [x] Local server log shows successful startup and HTTP 200 for Swagger UI, the OpenAPI schema and a chat request.
+
+The four new or revised suites define 213 cases across 90 test functions. They cover ChatService (53), the HTTP layer and lifespan (34), runtime configuration (95), and dependency construction and cleanup (31). The total increase accounts for the previous chat tests replaced in this task.
+
+**Release follow-ups**
+
+- Exercise the full HTTP path with real local Chroma and deterministic providers. Verify source mapping, empty-context behavior, concurrent request isolation and recovery after failures.
+- Review SDK refusal handling. LLMRefusalError currently inherits the HTTP 502 mapping, while generated abstention returns HTTP 200.
+- Verify a clean installation and release checks before publishing v0.3.0. Threshold calibration and semantic evaluation remain in Stage 4. End-to-end deadlines and overload protection remain Stage 5 topics.
+
+**Next task:** Task 2.7 — Integration Tests & Release v0.3.0.
+
 ### Stage 2 Checklist
 
 - [x] Task 2.1 — Query Embedding & Retrieval Service.
@@ -587,7 +619,7 @@ Local checks are recorded as passed based on the maintainer's confirmation. The 
 - [x] Task 2.3 — Prompt Engineering & Grounding.
 - [x] Task 2.4 — OpenAI Responses API & LLM Provider.
 - [x] Task 2.5 — Source Citations & Abstention.
-- [ ] Task 2.6 — RAG Service & POST /chat Integration.
+- [x] Task 2.6 — RAG Service & POST /chat Integration.
 - [ ] Task 2.7 — Integration Tests & Release v0.3.0.
 
 ## Roadmap
@@ -596,7 +628,7 @@ Local checks are recorded as passed based on the maintainer's confirmation. The 
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
 | 1 | Document Ingestion | Complete; v0.2.0 published |
-| 2 | Basic RAG | In progress — Tasks 2.1–2.5 of 7 complete |
+| 2 | Basic RAG | In progress — Tasks 2.1–2.6 of 7 complete |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
