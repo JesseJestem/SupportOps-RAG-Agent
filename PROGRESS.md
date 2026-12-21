@@ -1,6 +1,6 @@
 # Development Progress
 
-> Stage 2 — Basic RAG implementation and integration tests complete on `dev`. Release target `v0.3.0`. Publication pending.
+> Stage 2 — Basic RAG complete. Stable release [v0.3.0](https://github.com/JesseJestem/SupportOps-RAG-Agent/releases/tag/v0.3.0). Next milestone: Stage 3 — Agent & Tool Calling.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -25,7 +25,7 @@ This log tracks implementation milestones, engineering decisions, and remaining 
 
 - Added Pydantic v2 request and response models.
 - Implemented `POST /chat` with a placeholder response.
-- Added whitespace normalization, message length constraints, and strict `top_k` validation.
+- Added whitespace normalization, message length constraints, and strict `top_k` validation.ф
 - Added positive, negative, and boundary tests, bringing the suite to 26 cases.
 - Merged PR #3 into `dev`.
 
@@ -625,9 +625,17 @@ The four new or revised suites define 213 cases across 90 test functions. They c
 
 **Release checklist**
 
-- [ ] Confirm the versioned build in a clean environment and check the live chat response and sources.
-- [ ] Merge the release into `main` and verify the merged revision.
-- [ ] Publish the annotated tag and GitHub release, then synchronize `dev`.
+- [x] Local tests and release checks passed, as reported by the maintainer.
+- [x] Merged `dev` into `main` through [PR #24](https://github.com/JesseJestem/SupportOps-RAG-Agent/pull/24) and verified the release revision.
+- [x] Published the annotated tag and GitHub release, then synchronized `dev`.
+
+**2026-12-21 — Publication confirmed**
+
+The annotated tag [v0.3.0](https://github.com/JesseJestem/SupportOps-RAG-Agent/releases/tag/v0.3.0) resolves to [`4cec55c`](https://github.com/JesseJestem/SupportOps-RAG-Agent/commit/4cec55c965dfd60ca81a45e62452f304cbac40a9). Both branches pointed to that commit at release verification. Package metadata declares `0.3.0`. The release contains 873 defined test cases across 27 test modules.
+
+**Next milestone — Stage 3**
+
+Start with the contract for read-only knowledge search. Ticket creation, explicit confirmation and idempotency remain planned.
 
 ### Stage 2 Checklist
 
@@ -646,8 +654,8 @@ The four new or revised suites define 213 cases across 90 test functions. They c
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
 | 1 | Document Ingestion | Complete; v0.2.0 published |
-| 2 | Basic RAG | Implementation complete, release pending |
-| 3 | Agent & Tool Calling | Planned |
+| 2 | Basic RAG | Complete, v0.3.0 published |
+| 3 | Agent & Tool Calling | Next |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
 | 6 | Portfolio & Interview | Planned |

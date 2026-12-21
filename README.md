@@ -4,9 +4,9 @@
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Package version:** `0.3.0` — Basic RAG release preparation.
-> **Stage 2:** HTTP integration and regression tests implemented. See [PROGRESS.md](PROGRESS.md) for release verification.
-> **Next milestone:** Agent & Tool Calling (Stage 3), after publication of v0.3.0.
+> **Stable release:** [v0.3.0](https://github.com/JesseJestem/SupportOps-RAG-Agent/releases/tag/v0.3.0) — Basic RAG Pipeline & Chat API, published December 21, 2026.
+> **Stage 2 complete.** The chat endpoint retrieves evidence, generates answers and checks source references. See [PROGRESS.md](PROGRESS.md) for verification details.
+> **Next milestone:** Stage 3 — Agent & Tool Calling.
 
 ## Overview
 
@@ -111,7 +111,7 @@ git switch main
 python -m venv .venv
 ```
 
-Use `main` for stable milestones once the release merge has been completed. Use `dev` for development or to inspect the release candidate before publication. The package version is declared in `pyproject.toml`; published milestone tags can be inspected with `git tag --list`.
+Use `main` for the stable application and `dev` for ongoing development. To reproduce the published release exactly, run `git switch --detach v0.3.0` after cloning.
 
 Windows (PowerShell):
 
@@ -135,7 +135,7 @@ Editable installation makes source changes available without reinstalling. Depen
 
 ### Running the Application
 
-From the repository root on `dev`, activate the environment and configure `OPENAI_API_KEY` locally. For a new index, run the ingestion CLI once before launching the server. Repeat ingestion after changing the knowledge base.
+From the repository root, activate the environment and configure `OPENAI_API_KEY` locally. For a new index, run the ingestion CLI once before launching the server. Repeat ingestion after changing the knowledge base.
 
 ```bash
 python -m supportops.cli
@@ -1244,14 +1244,14 @@ flowchart TD
     Agent --> Answer[Answer and sources]
 ```
 
-The diagram includes planned agent capabilities. The chat pipeline is operational on `dev`. Ticket creation and confirmation remain Stage 3 work.
+The diagram includes planned agent capabilities. The chat pipeline is operational in `v0.3.0`. Ticket creation and confirmation remain Stage 3 work.
 
 ## API Endpoints
 
 | Method | Endpoint | Status |
 |---|---|---|
 | GET | `/health` | Implemented |
-| POST | `/chat` | Integrated RAG pipeline on `dev` |
+| POST | `/chat` | Integrated RAG pipeline in `v0.3.0` |
 | POST | `/documents/ingest` | Planned; use the implemented CLI for indexing |
 | POST | `/tickets/confirm` | Planned |
 | GET | `/tickets/{id}` | Planned |
@@ -1321,7 +1321,7 @@ The route handles LLMRefusalError before its parent LLMResponseError. The fixed 
 - [x] Ingestion pipeline, CLI, and repeatable indexing.
 - [x] Partial-failure recovery tests, cross-process persistence test, local release checks, documentation, and package version `0.2.0`.
 
-### Stage 2 — Basic RAG (In Progress)
+### Stage 2 — Basic RAG (Complete)
 
 - [x] Query Embedding & Retrieval Service: query-text embedding, top-k retrieval, read-only search protocol, compatibility validation, error handling, and unit/integration tests.
 - [x] Context Construction & Token Budget: context assembly, token budgeting, chunk selection, deduplication, source metadata preservation, and unit tests.
@@ -1330,6 +1330,7 @@ The route handles LLMRefusalError before its parent LLMResponseError. The fixed 
 - [x] Source Citations & Abstention: cosine-distance filtering, strict source mapping and structural validation, explicit answer status, deterministic fail-closed abstention, and unit tests.
 - [x] RAG Service & POST /chat Integration: orchestration, dependency injection, runtime configuration, and HTTP error mapping.
 - [x] HTTP integration, failure recovery, concurrent isolation and SDK refusal handling.
+- [x] Published [v0.3.0](https://github.com/JesseJestem/SupportOps-RAG-Agent/releases/tag/v0.3.0) from merge commit [`4cec55c`](https://github.com/JesseJestem/SupportOps-RAG-Agent/commit/4cec55c965dfd60ca81a45e62452f304cbac40a9).
 
 ### Stage 3 — Agent & Tool Calling
 
@@ -1396,7 +1397,7 @@ No RAG evaluation has been performed yet. Planned metrics:
 
 Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main` with a merge commit to preserve development history. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
 
-Milestone release procedure: commit verified documentation to `dev`, merge `dev` into `main` (not squash), run the checks on the merged revision, publish `main`, create an annotated version tag on the merged commit, and fast-forward `dev` to the released `main` before beginning the next stage. Stage 1 was published as annotated tag `v0.2.0` at `de2389c`.
+Milestone release procedure: commit verified documentation to `dev`, merge `dev` into `main` (not squash), run the checks on the merged revision, publish `main`, create an annotated version tag on the merged commit, and fast-forward `dev` to the released `main` before beginning the next stage. Stage 1 was published as annotated tag `v0.2.0` at `de2389c`. Stage 2 was published as `v0.3.0` at `4cec55c`.
 
 ## Security & Data
 
