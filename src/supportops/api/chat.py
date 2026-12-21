@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from supportops.api.dependencies import get_chat_service
 from supportops.llm.exceptions import (
+    LLMRefusalError,
     LLMRequestError,
     LLMResponseError,
 )
@@ -32,6 +33,12 @@ def chat(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Service temporarily unavailable",
         ) from exc
+
+    except LLMRefusalError:
+        return ChatResponse(
+            answer="I cannot assist with this request.",
+            sources=[],
+        )
 
     except LLMResponseError as exc:
         raise HTTPException(

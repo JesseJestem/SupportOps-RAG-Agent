@@ -164,11 +164,6 @@ def test_chat_abstention(
             502,
             "Invalid response from upstream service",
         ),
-        (
-            LLMRefusalError,
-            502,
-            "Invalid response from upstream service",
-        ),
     ],
 )
 def test_chat_exception_mapping(
@@ -195,6 +190,18 @@ def test_chat_exception_mapping(
     assert internal_message not in response.text
     assert exception_type.__name__ not in response.text
 
+    chat_service.generate_answer.assert_called_once()
+
+
+def test_chat_refusal(client: TestClient, chat_service: Mock) -> None:
+    chat_service.generate_answer.side_effect = LLMRefusalError("private reason")
+    response = client.post("/chat", json={"message": "Hello"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "I cannot assist with this request.",
+        "sources": [],
+    }
     chat_service.generate_answer.assert_called_once()
 
 
