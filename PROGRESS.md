@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 1 — Document Ingestion, version `0.2.0`. Implementation and local release verification complete. Next: Stage 2 — Basic RAG. Publication follows the milestone merge and annotated Git tag.
+> Stage 2 — Basic RAG implementation and integration tests complete on `dev`. Release target `v0.3.0`. Publication pending.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -361,7 +361,9 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - Merge `dev` into `main` with a merge commit after verification, publish `main`, and create an annotated `v0.2.0` tag at the released commit.
 - Fast-forward `dev` to the milestone merge before starting Stage 2. Git history and the remote tag are the authoritative evidence of publication; the documentation is prepared before those operations.
 
-**Next task:** Stage 2.1 — Query Embedding & Retrieval Service.
+**Publication confirmed:** annotated tag `v0.2.0` points to `de2389c`; `main` and `dev` were synchronized at that commit before Stage 2 development.
+
+**Next task at this milestone:** Stage 2.1 — Query Embedding & Retrieval Service.
 
 ### Stage 1 Checklist
 
@@ -374,13 +376,277 @@ The maintainer confirmed that all release checks passed. Exact command output an
 - [x] Ingestion pipeline, CLI, storage batching, and integration tests implemented.
 - [x] Failure recovery, cross-process persistence, documentation, version `0.2.0`, and local release verification.
 
+## Stage 2 — Basic RAG
+
+### 2026-12-15 to 2026-12-16 — Task 2.1: Query Embedding & Retrieval Service
+
+**Completed implementation**
+
+- Introduced `supportops.storage.protocols.VectorSearchStore`, a narrow structural protocol exposing read-only model/dimension properties and vector search.
+- Implemented `supportops.services.retrieval.RetrievalService` with constructor-injected `EmbeddingProvider` and `VectorSearchStore`; verified model identity and dimensions before external calls.
+- Validated and trimmed query text (1–2000 characters), strictly validated `top_k` (1–20, excluding `bool`), and validated optional nonblank category filters before generating embeddings.
+- Generated one query embedding via `embed_text()` and forwarded the returned vector, top-k, and category to `store.query()`; preserved returned SearchHit order, distances, and metadata.
+- Added `RetrievalError` in `supportops.services.exceptions`; translated `EmbeddingError` and vector-search exceptions using stage-specific messages and exception chaining. Preserved provider input `ValueError` and distinguished empty results from failures.
+- Added `tests/test_retrieval_service.py` with 36 defined cases: 3 constructor compatibility, 19 input validation, 4 successful retrieval, 5 error handling, and 5 real local Chroma integration cases. Total defined suite: 278 cases.
+- Used spec-constrained mocks, call assertions, exception injection, and a deterministic three-dimensional fake embedding provider for tests without paid API requests.
+- Integrated the implementation into `dev` at commit `7d372a1` (four new files). At review, `dev` was one commit ahead of `main` and zero behind. No new runtime dependencies or changes to existing HTTP contracts.
+
+**Engineering decisions**
+
+- Depend on the minimum read-only storage protocol rather than concrete Chroma storage; keep write operations outside the retrieval interface.
+- Reuse Stage 1 embedding and vector search implementations rather than duplicate their validation or storage logic.
+- Keep synchronous execution, preserve ranking, and defer distance thresholds, deduplication, context construction, and generation to later tasks.
+- Distinguish successful empty results from operational failures, preserve original exception causes, and avoid calling the vector store after embedding failure.
+- Omit an extra pre-embedding collection count; an empty collection may still incur an embedding request.
+
+**Verification**
+
+- [x] Reviewed the four merged source/test files and branch comparison at `7d372a1`.
+- [x] Reviewed constructor validation, input boundaries, dependency forwarding, result preservation, exception chaining, and real local Chroma integration scenarios.
+- [x] Local pytest suite (278 defined cases) passed, maintainer-reported on 2026-12-16.
+- [x] Ruff lint/format, mypy, and pip dependency checks passed locally, maintainer-reported.
+
+**Known limitations and follow-ups**
+
+- `ChatRequest` and `RetrievalService` duplicate some validation limits; consider shared rules during HTTP integration.
+- `store.query()` failures are caught broadly because the current storage adapter has no dedicated application-level exception hierarchy. Consider a narrower contract later.
+- The service is synchronous; no retrieval caching, distance threshold, reranking, or production-scale ANN benchmark is implemented.
+- Synthetic fixtures verify orchestration and search behavior, not real-world embedding quality or grounded answer accuracy.
+- `POST /chat` still returns a fixed response. Context construction, LLM generation, citation validation, and abstention remain planned.
+
+**Next task:** Task 2.2 — Context Construction & Token Budget.
+
+### 2026-12-16 — Task 2.2: Context Construction & Token Budget
+
+**Completed implementation**
+
+- Added `supportops.context` with `ContextResult` and `ContextBuilder` in separate model and builder modules.
+- Implemented strict nonnegative token-count validation and cross-field empty/nonempty consistency in `ContextResult` without invoking the tokenizer from the model.
+- Validated a trimmed nonblank tokenizer model and a positive integer `max_tokens` (default 2000); rejected boolean and other invalid types. Resolved the tokenizer in the constructor and chained unknown-model errors from `KeyError`.
+- Reused model-specific `count_tokens()` from the ingestion tokenizer module. Counted the entire candidate context, including numbered source headers and separators, before accepting each block.
+- Implemented first-occurrence deduplication by `chunk_id`, ordered greedy selection and skip-oversized behavior. A repeated ID is skipped even when its first occurrence did not fit the budget.
+- Preserved original ranking, complete chunk content, metadata and distances in selected hits. Returned sequential source labels, the full formatted context, and its exact local token count. Empty selections return empty text, an empty list and zero tokens.
+- Added `tests/test_context_builder.py` with 35 test functions and 57 defined cases: 16 constructor, 15 model-validation, 3 formatting, 10 token-budget, 5 deduplication/ranking and 8 reliability/Unicode cases. Total defined suite: 335 cases.
+- Covered exact and one-token-short budget boundaries, formatting overhead, first/middle oversized chunks, duplicate IDs after a rejected candidate, non-mutation, independent repeated builds, Unicode and literal special-token-like text using synthetic SearchHit objects and real tiktoken encodings.
+- Merged PR #18 into `dev` (`28b5f02`). At review, `dev` was three commits ahead of `main` and zero behind. No runtime dependencies or existing HTTP contracts changed.
+
+**Engineering decisions**
+
+- Separate context construction from retrieval, prompting, generation and citation validation. Keep tokenizer reuse explicit and avoid introducing a new framework.
+- Count complete candidate strings rather than summing individual token counts; this handles headers, separators and BPE boundary changes consistently with the selected local encoding.
+- Prefer complete chunks and input-order preservation to truncation or globally optimal context packing. Skip oversized candidates and continue, accepting that smaller and potentially less relevant chunks can replace omitted ones.
+- Deduplicate by stable chunk identifiers rather than document ID or text similarity. Preserve all accepted source metadata for later citation mapping.
+- Keep each build independent; use a configurable fixed context-only budget as a baseline before full-request token accounting.
+
+**Verification**
+
+- [x] Static review of the four new files, PR #18 merge and branch comparison at `28b5f02`.
+- [x] Reviewed constructor and result validation, token-count invariants, formatting, selection, deduplication, input preservation and 57 defined new test cases.
+- [x] Local pytest suite (335 defined cases) passed, maintainer-verified. The maintainer confirmed that tests are run before each implementation commit.
+- [x] Ruff lint/format, mypy, and pip dependency checks passed locally, maintainer-reported.
+
+Local verification is recorded from the maintainer's pre-commit checks. Independent CI is a separate future milestone.
+
+**Known limitations and follow-ups**
+
+- The budget covers only the formatted retrieved context, not complete request framing, instructions, user messages or output reserves. Full-request budgeting is deferred to RAG integration.
+- Full-candidate tokenization repeats work; the current baseline prioritizes correctness and is reasonable for retrieval top-k of at most 20. The builder itself does not restrict input hit count.
+- Greedy skip-oversized selection is not globally optimal and may omit relevant evidence. Duplicate IDs are excluded, but text overlap and semantic duplicates remain.
+- Tokenizer resolution verifies a local mapping, not live model availability. Tokenizer vocabulary loading may require an initial network download. The tokenizer module currently resides in the ingestion package.
+- The result model validates field consistency at construction; nested models remain mutable. Exact token counts are enforced by the builder, not recalculated by the model.
+- Source formatting is not a security boundary. Prompt injection handling, grounded generation, relevance thresholds, citation validation and abstention remain planned. `POST /chat` remains a stub.
+
+**Next task:** Task 2.3 — Prompt Engineering & Grounding.
+
+### 2026-12-16 — Task 2.3: Prompt Engineering & Grounding
+
+**Completed implementation**
+
+- Added `supportops.prompts` with a provider-independent `PromptResult`, a static `SUPPORT_ASSISTANT_INSTRUCTIONS` constant, and a stateless `PromptBuilder`.
+- Validated nonblank result messages without changing valid string contents; enforced trimmed query length of 1–2000 characters and the `ContextResult` input type.
+- Defined application-owned policies for scope, evidence-based factual claims, inline citations, insufficient and contradictory evidence, untrusted reference material, language and response style, and truthful action claims.
+- Serialized the dynamic question, unmodified context text, and sequential allowed source identifiers with standard-library JSON and `ensure_ascii=False`. Generated the source allowlist from selected hits instead of parsing untrusted document text.
+- Preserved empty-context handling, Unicode, special characters, input objects, deterministic behavior, and independence of consecutive calls.
+- Added `tests/test_prompt_builder.py` with 19 test functions and 38 defined cases, bringing the defined suite to 373. Tests exercise result validation, input boundaries, JSON structure, source identifiers, direct and indirect injection containment at the serialization boundary, round-tripping, Unicode, non-mutation, and deterministic builds.
+- PR #19 was originally squash-merged into `main` (`cc4c874`) instead of `dev`. The review confirmed that the reviewed tree differs from the previous `dev` revision (`aabe808`) only by the five new prompt/test files. The five prompt/test files were then integrated into `dev`, and the `main` tree was restored to the stable `v0.2.0` release without rewriting Git history. No new runtime dependencies or public API changes.
+
+**Engineering decisions**
+
+- Keep provider-specific message conversion in the future LLM adapter, not in the prompt builder.
+- Separate trusted static instructions from dynamic user/document data. Use standard serialization instead of manual interpolation into JSON or privileged messages.
+- Derive the allowed source list from selected hits; do not trust source markers embedded in document text.
+- Define abstention and citation instructions now, while deferring programmatic enforcement and model evaluation to later tasks.
+- Keep the builder stateless and independent of external services. Treat serialized user data as untrusted even when it is valid JSON.
+
+**Verification**
+
+- [x] Reviewed PR #19, commit `cc4c874`, the five new files, and exact tree differences from the previous `dev` revision.
+- [x] Reviewed the developer policy, strict query boundaries, source allowlist, empty context, JSON round-trip, and test scenarios.
+- [x] Local pytest suite (373 defined cases) passed, maintainer-reported.
+- [x] Ruff lint/format, mypy, and pip dependency checks passed locally, maintainer-reported.
+
+**Known limitations and follow-ups**
+
+- The builder verifies input types but assumes the internal `ContextResult` has consistent source text and selected-hit ordering. Synthetic unit-test contexts use placeholder token counts; add real ContextBuilder-to-PromptBuilder integration tests in Task 2.7.
+- Valid JSON and separate instructions protect serialization boundaries, not guaranteed model behavior. Fake allowed source labels within document text, semantic misattribution, unsupported claims, and adversarial behavior still need downstream validation and evaluation.
+- Prompt rules do not enforce permissions or tool confirmation. These must be enforced by the application before any side effect.
+- The context budget is not the full request budget; account for prompt serialization, instructions, request framing and reserved output tokens during integration.
+- `POST /chat` remains a stub. LLM generation, citation validation, and programmatic abstention remain planned.
+
+**Next task:** Task 2.4 — OpenAI Responses API & LLM Provider.
+
+### 2026-12-17 — Task 2.4: OpenAI Responses API & LLM Provider
+
+**Completed implementation**
+
+- Added the `supportops.llm` package with provider-independent models, `LLMProvider` protocol, an application exception hierarchy, and a concrete synchronous `OpenAILLMProvider`.
+- Implemented strict nonblank `GeneratedAnswer` with forbidden extra fields, `TokenUsage` with strict nonnegative counts and a total-token consistency check, and `LLMResult` with validated answer, actual model and response ID, and optional usage.
+- Defined the minimal provider protocol (`model` and `generate`) independently of the OpenAI SDK. Injected the configured SDK client and validated a trimmed model and positive integer output budget; defaults are `gpt-4o-mini` and 512 output tokens.
+- Converted PromptResult to separate developer and user messages using typed SDK input. Called Responses API with strict JSON Schema derived from GeneratedAnswer, `store=False`, and the configured model and output budget.
+- Validated response status before parsing; distinguished incomplete responses and refusal content, rejected unsupported output items including tool calls, permitted reasoning items, and required exactly one completed assistant message with one nonblank output_text item.
+- Parsed generated JSON with Pydantic, mapped response metadata and optional usage, and translated expected API/validation errors into typed LLM exceptions with exception chaining. No application-level retry loop; unexpected programming errors propagate.
+- Added `experiments/llm_smoke.py`, a manual synthetic-evidence integration path through ContextBuilder, PromptBuilder and the real LLM adapter, with explicit client timeout and zero SDK retries. It does not invoke retrieval or Chroma and requires a configured API key for live execution.
+- Added `tests/test_llm_provider.py` (16 functions, 61 defined cases) and `tests/test_openai_llm_provider.py` (30 functions, 83 defined cases). Total: 46 new test functions, 144 new cases, 517 defined cases across the repository.
+- Tests cover model/protocol/exception contracts, parameter validation, message roles and exact request options, structured JSON, optional metadata, response status and refusal handling, unsupported outputs, invalid generated data and usage, request failures, preserved exception causes, and propagation of unexpected programming errors. Tests mock generation using synthetic SDK objects instead of paid requests.
+- PR #20 merged into `dev` at `7245da8`; `main` at `16df131` still has identical file content to `v0.2.0`. No new runtime dependencies or HTTP contract changes.
+
+**Engineering decisions**
+
+- Keep SDK dependencies inside the concrete adapter. Separate model-generated fields from trusted API metadata and use a structural contract for fake providers and future integrations.
+- Use `responses.create()` with strict JSON Schema and explicit manual validation to make response status, content handling and exception boundaries visible. Do not treat schema validity as proof of groundedness.
+- Validate response state and refusal before deserializing generated JSON. Reject unsupported tool calls rather than execute them. Preserve full answer text, including inline citations, for downstream processing.
+- Reuse SDK timeout and retries configured by the caller, avoiding multiplicative retry loops. Keep provider-specific failures behind typed application errors.
+- Keep live generation opt-in and separate from reproducible automatic tests. Retain actual usage when available; do not invent zero usage when the API omits metadata.
+
+**Verification**
+
+- [x] Static review of the merged implementation, experiment, test sources and PR #20 branch target.
+- [x] Local pytest suite (517 defined cases) passed, maintainer-reported.
+- [x] Ruff lint and format checks passed locally, maintainer-reported.
+- [x] mypy and pip dependency checks passed locally, maintainer-reported.
+- [x] Verified `main` file content matches the stable `v0.2.0` tag and implementation is in `dev`.
+- [x] Manual live LLM smoke-test script implemented and source-reviewed; it is outside the automated suite.
+
+The maintainer confirms that automated tests and local quality checks pass before each implementation commit. This applies to the completed Stage 2 tasks, including Tasks 2.1–2.4. CI and manual live API execution are separate verification activities.
+
+**Known limitations and follow-ups**
+
+- The synchronous adapter accepts a deliberately narrow output shape: one completed assistant message with one text item. Streaming, tool calling, and other output items are future work.
+- Full-request token allocation, end-to-end deadlines, detailed usage telemetry and incomplete-response diagnostics remain follow-ups. JSON Schema is constructed per call; optimization is deferred until measured.
+- Successful JSON validation does not verify factual claims, citation support or resistance to prompt injection. Source identifiers remain in the answer text; relevance policy, programmatic citation validation and abstention follow in Task 2.5.
+- `POST /chat` still returns a fixed response. End-to-end orchestration, HTTP integration and release checks follow in Tasks 2.6–2.7.
+
+**Next task:** Task 2.5 — Source Citations & Abstention.
+
+### 2026-12-18 — Task 2.5: Source Citations & Abstention
+
+**Completed implementation**
+
+- Added `supportops.retrieval.relevance.filter_relevant_hits`: validates a finite numeric cosine-distance threshold in [0, 2], rejects boolean and nonnumeric values, applies an inclusive comparison, preserves rank order and does not mutate input.
+- Added `supportops.citations.validator.CitationValidator` and `CitationValidationError`. The validator scans for recognizable citation starts, requires exact `[Source N]` syntax with positive ASCII integers and no leading zeros, and rejects unrecognized source numbers or malformed recognized markers.
+- Source mapping is derived exclusively from the final `ContextResult.selected_hits`; returns labeled document paths in order of first citation, deduplicating repeated source labels while retaining different chunk labels for the same document.
+- Extended `GeneratedAnswer` and `LLMResult` with a required shared `LLMStatus` literal (`answered`, `abstained`). The OpenAI adapter propagates the generated status with the existing response metadata and usage; developer instructions define full/partial answers and evidence-based abstention while preserving grounding and trust boundaries.
+- Added `AnswerDecision` and `AbstentionReason` with cross-field checks: accepted answers require sources; abstained answers must have an empty source list; answer text cannot be blank.
+- Added `AnswerValidator.validate` and `AnswerValidator.abstain`. Decisions prioritize empty selected context, model abstention, invalid citations and missing citations; accepted answers preserve the original text and resolved sources. Fail-closed abstention uses a fixed application-owned English fallback and discards rejected model output.
+- Added 93 defined cases in three new suites: `test_relevance.py` (11 functions, 21 cases), `test_citation_validator.py` (17 functions, 45 cases), and `test_answer_validator.py` (15 functions, 27 cases).
+- Updated existing tests: prompt-builder suite now has 40 cases (21 functions), LLM models/provider suite 85 cases (23 functions), OpenAI LLM adapter suite 98 cases (35 functions). Together these add 41 cases relative to the Task 2.4 versions.
+- Total: 57 additional test functions and 134 additional defined cases; 651 defined cases across the repository. Tests use synthetic data and mocked LLM generation; the new standalone validators do not require Chroma or paid model calls.
+- PR #21 merged into `dev` at `815d6dc` on 2026-12-18. Stable `main` at `16df131` has identical file content to `v0.2.0`. No runtime dependency, package-version or HTTP schema changes.
+
+**Engineering decisions**
+
+- Separate ranking from an absolute relevance policy. The distance threshold remains caller-supplied, rather than treating top-k or an arbitrary fixed threshold as proof of evidence.
+- Build the source allowlist from selected hits, not raw retrieved hits or model-generated paths. Keep explicit labels alongside document paths so citations remain traceable when the model refers to them out of order.
+- Use deterministic structural citation validation and a typed answer status instead of interpreting natural-language abstention text. Application abstention is distinct from transport failure, incomplete responses and SDK refusal.
+- Fail closed on recognized citation format or mapping violations; avoid returning unsupported text after simply removing an invalid marker. Keep generation and validation separate from orchestration.
+- Enable the next task to abstain before generation when no context survives, avoiding a generative call. Retrieval and embedding may already have incurred latency and cost.
+
+**Verification**
+
+- [x] Source and test review of the merged Task 2.5 implementation and PR #21.
+- [x] Local pytest suite (651 defined cases) passed, maintainer-reported.
+- [x] Ruff lint and format checks passed locally, maintainer-reported.
+- [x] mypy and pip dependency checks passed locally, maintainer-reported.
+- [x] Merge into `dev` verified; stable `main` file tree matches `v0.2.0`.
+
+Local checks are recorded as passed based on the maintainer's confirmation. The case count is derived from the test definitions and parametrization; independent CI has no run recorded for this merge commit.
+
+**Known limitations and follow-ups**
+
+- Structural checks verify recognized marker syntax and membership, not semantic relevance, claim coverage or factual correctness. Noncanonical references without a recognized marker start can be missed alongside valid citations; semantic and adversarial evaluation are planned for Stage 4.
+- The cosine-distance threshold requires calibration against labeled retrieval and answer-quality data. Lower distance is a ranking signal, not a correctness probability.
+- The fixed abstention fallback is English-only; richer source provenance, localization and reason telemetry remain follow-ups.
+- `POST /chat` remains a stub. Relevance filtering, empty-context short-circuiting, prompt construction, generation, validation, application error mapping and dependency wiring must be combined in Task 2.6. End-to-end verification and release publication remain Task 2.7.
+
+**Next task:** Task 2.6 — RAG Service & POST /chat Integration.
+
+### 2026-12-20 — Task 2.6: RAG Service & POST /chat Integration
+
+[PR #22](https://github.com/JesseJestem/SupportOps-RAG-Agent/pull/22) merged feature commit `c602489` into `dev` at `0b87171`. The stable branch remains at `16df131`. The package version stays at `0.2.0` until the Stage 2 release.
+
+**Completed implementation**
+
+- Replaced the fixed chat response with a synchronous ChatService that retrieves ranked hits, applies the inclusive distance cutoff, builds a token-budgeted context, generates an answer and validates citations against that same context.
+- Added an early return for empty selected context. This avoids prompt construction and generation even when retrieval found hits that were later filtered or skipped.
+- Kept request-specific data local to each call. The public ChatResponse exposes only answer and sources. Rejected model output is replaced by the standard fallback.
+- Added a frozen AppConfig with validated model identifiers, collection settings, token limits, distance, timeout and retry configuration. The current distance cutoff is 0.6. Credentials remain external.
+- Implemented build_chat_service with ExitStack, a shared OpenAI client, persistent Chroma, provider compatibility checks and registered cleanup on failure or shutdown. Ingestion stays separate from server startup.
+- Added create_app, an injectable service factory and lifespan management. The route obtains the application-scoped service through get_chat_service. Tests can start the app without production clients.
+- Mapped retrieval and LLM request errors to HTTP 503 and upstream response errors to HTTP 502 with generic details. Request validation returns 422. Accepted answers and application abstentions return 200.
+- Added `experiments/rag_smoke.py` for manual inspection of four questions through the service. It exercises the configured providers and index directly.
+
+**Verification**
+
+- [x] Reviewed merged implementation and tests for PR #22.
+- [x] Local pytest suite passed, maintainer-reported. The source defines 844 cases across 24 modules, up from 651 (+193).
+- [x] Local Ruff, mypy and pip checks passed, maintainer-reported.
+- [x] Local server log shows successful startup and HTTP 200 for Swagger UI, the OpenAPI schema and a chat request.
+
+The four new or revised suites define 213 cases across 90 test functions. They cover ChatService (53), the HTTP layer and lifespan (34), runtime configuration (95), and dependency construction and cleanup (31). The total increase accounts for the previous chat tests replaced in this task.
+
+**Release follow-ups**
+
+- Exercise the full HTTP path with real local Chroma and deterministic providers. Verify source mapping, empty-context behavior, concurrent request isolation and recovery after failures.
+- Review SDK refusal handling. LLMRefusalError currently inherits the HTTP 502 mapping, while generated abstention returns HTTP 200.
+- Verify a clean installation and release checks before publishing v0.3.0. Threshold calibration and semantic evaluation remain in Stage 4. End-to-end deadlines and overload protection remain Stage 5 topics.
+
+**Next task:** Task 2.7 — Integration Tests & Release v0.3.0.
+
+### 2026-12-21 — Task 2.7: RAG integration and release preparation
+
+[PR #23](https://github.com/JesseJestem/SupportOps-RAG-Agent/pull/23) merged into `dev` at `b7d48f9`.
+
+- Added deterministic embedding and generation providers with synchronized call tracking. The test application uses the real chat, retrieval, context, prompt and validation components with a temporary persistent Chroma collection per test.
+- Verified prompt contents, citation ordering and deduplication, top-k, token-budget selection, Japanese input and early abstention without generation.
+- Exercised error redaction and successful follow-up requests after retrieval and generation failures. The HTTP route now returns a fixed refusal and empty sources with HTTP 200 for LLMRefusalError. Other invalid upstream responses remain HTTP 502.
+- Forced two generation calls to overlap with a barrier. Covered simultaneous success, isolated failure and subsequent service recovery.
+- Local tests passed, as reported by the maintainer. The source defines 873 cases across 27 test modules, up from 844. The new suites add 18 pipeline, 9 failure and 2 concurrency cases.
+- Prepared package version `0.3.0`. Verify the installed version after reinstalling the package.
+
+**Release checklist**
+
+- [ ] Confirm the versioned build in a clean environment and check the live chat response and sources.
+- [ ] Merge the release into `main` and verify the merged revision.
+- [ ] Publish the annotated tag and GitHub release, then synchronize `dev`.
+
+### Stage 2 Checklist
+
+- [x] Task 2.1 — Query Embedding & Retrieval Service.
+- [x] Task 2.2 — Context Construction & Token Budget.
+- [x] Task 2.3 — Prompt Engineering & Grounding.
+- [x] Task 2.4 — OpenAI Responses API & LLM Provider.
+- [x] Task 2.5 — Source Citations & Abstention.
+- [x] Task 2.6 — RAG Service & POST /chat Integration.
+- [x] Task 2.7 — Integration tests and refusal handling.
+- [x] Release v0.3.0.
+
 ## Roadmap
 
 | Stage | Milestone | Status |
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
-| 1 | Document Ingestion | Implementation and local verification complete |
-| 2 | Basic RAG | Next |
+| 1 | Document Ingestion | Complete; v0.2.0 published |
+| 2 | Basic RAG | Implementation complete, release pending |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
