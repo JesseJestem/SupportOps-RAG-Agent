@@ -4,9 +4,9 @@
 
 SupportOps RAG Agent is a Python portfolio project exploring how retrieval-augmented generation (RAG) and LLM tool calling can support SaaS customer service workflows. The goal is a reliable, testable assistant that answers questions using a knowledge base, cites its sources, and creates mock support tickets only after explicit user confirmation.
 
-> **Version:** `0.2.0` — Stage 1 (Document Ingestion) implementation and local release verification complete.
-> **Current development:** Stage 2 — Basic RAG. Tasks 2.1–2.6 complete on `dev`. The integrated chat API is available on this branch.
-> **Next milestone:** Task 2.7 — Integration Tests & Release v0.3.0.
+> **Package version:** `0.3.0` — Basic RAG release preparation.
+> **Stage 2:** HTTP integration and regression tests implemented. See [PROGRESS.md](PROGRESS.md) for release verification.
+> **Next milestone:** Agent & Tool Calling (Stage 3), after publication of v0.3.0.
 
 ## Overview
 
@@ -63,7 +63,7 @@ The assistant retrieves fictional SupportOps documentation, generates an answer 
 - Programmatic citation extraction and validation using strict `[Source N]` markers, selected-hit source mapping, duplicate-label removal, and rejection of malformed recognized or unknown references.
 - Explicit generated-answer status (`answered` or `abstained`) propagated through Structured Outputs, application models, and developer policy.
 - Typed `AnswerDecision` and deterministic fail-closed answer validation, preserving accepted answers and returning a fixed safe response, empty sources, and an internal reason when evidence is missing or citations are invalid.
-- 844 defined automated test cases across 24 modules, including 213 cases for chat HTTP behavior, orchestration, bootstrap and configuration.
+- 873 defined test cases across 27 modules, including 29 HTTP integration cases with isolated Chroma storage and deterministic providers.
 - Standalone FastAPI concurrency experiment and HTTP benchmark.
 - Ruff and mypy development tooling.
 
@@ -459,7 +459,7 @@ python -m pytest tests/test_citation_validator.py -v
 python -m pytest tests/test_answer_validator.py -v
 ```
 
-The suite defines 844 cases. The four Task 2.6 modules account for 213 cases. The other 20 modules account for 631 cases.
+The suite defines 873 cases across 27 modules. Run the HTTP integration suite separately with `python -m pytest tests/integration -v`.
 
 ```bash
 python -m pytest tests/test_chat.py tests/test_chat_service.py tests/test_config.py tests/test_bootstrap.py -v
@@ -555,7 +555,19 @@ For a clean-environment check, create a separate virtual environment, install th
 | `test_bootstrap.py` | 25 | 31 | Shared clients, component wiring and cleanup after partial initialization |
 | Total | 90 | 213 | Includes parametrized cases |
 
-The full suite grew from 651 to 844 defined cases (+193). Counts come from test definitions and parametrization. Live experiments are separate. Task 2.7 will exercise the HTTP pipeline with local Chroma and controlled providers, including concurrent requests.
+The full suite grew from 651 to 844 defined cases (+193). Counts come from test definitions and parametrization. Live experiments are separate.
+
+### Task 2.7 — HTTP integration tests
+
+[PR #23](https://github.com/JesseJestem/SupportOps-RAG-Agent/pull/23) adds 29 cases. The route-level refusal test replaces a parametrized 502 expectation, keeping the previous HTTP case count unchanged.
+
+| Module | Cases | What it verifies |
+|---|---:|---|
+| `test_rag_pipeline.py` | 18 | Topic routing, Japanese input, top-k, budget selection, source labels, deduplication and abstention |
+| `test_rag_failures.py` | 9 | Input validation, retrieval and generation failures, refusal, error redaction and recovery |
+| `test_rag_concurrency.py` | 2 | Overlapping requests on one service, isolated answers, one failed request and a successful follow-up |
+
+Each test uses an isolated persistent Chroma database under `tmp_path`. The application factory supplies a real ChatService with deterministic embedding and generation providers. The fixtures remove the API key, insert synthetic chunks directly and inspect the actual prompts. A two-party barrier forces both generation calls to overlap. The suite exercises the in-process HTTP path. Live provider behavior, ingestion from files, load capacity and semantic answer quality require separate checks.
 
 ### Code Quality Checks
 
@@ -677,6 +689,13 @@ SupportOps-RAG-Agent/
 │       ├── models.py
 │       └── protocols.py
 ├── tests/
+│   ├── integration/
+│   │   ├── __init__.py
+│   │   ├── conftest.py
+│   │   ├── fakes.py
+│   │   ├── test_rag_concurrency.py
+│   │   ├── test_rag_failures.py
+│   │   └── test_rag_pipeline.py
 │   ├── conftest.py
 │   ├── test_answer_validator.py
 │   ├── test_citation_validator.py
@@ -1275,10 +1294,11 @@ An abstention also returns HTTP 200.
 | 200 | Accepted answer | Generated text and structurally validated source labels |
 | 200 | Empty context, model abstention, missing or invalid citations | Fixed fallback and empty sources |
 | 422 | Invalid request body | FastAPI validation details |
-| 502 | Invalid or incomplete upstream output, including SDK refusal | `{"detail":"Invalid response from upstream service"}` |
+| 200 | SDK refusal | `{"answer":"I cannot assist with this request.","sources":[]}` |
+| 502 | Invalid or incomplete upstream output | `{"detail":"Invalid response from upstream service"}` |
 | 503 | RetrievalError or LLMRequestError | `{"detail":"Service temporarily unavailable"}` |
 
-The application distinguishes a generated `abstained` status from an SDK refusal. The latter currently inherits the upstream error mapping. Unexpected programming errors propagate to the server.
+The route handles LLMRefusalError before its parent LLMResponseError. The fixed refusal message keeps provider details private and distinguishes refusal from insufficient evidence. Unexpected programming errors propagate to the server.
 
 ## Development Roadmap
 
@@ -1303,13 +1323,13 @@ The application distinguishes a generated `abstained` status from an SDK refusal
 
 ### Stage 2 — Basic RAG (In Progress)
 
-- [x] Task 2.1 — Query Embedding & Retrieval Service: query-text embedding, top-k retrieval, read-only search protocol, compatibility validation, error handling, and unit/integration tests.
-- [x] Task 2.2 — Context Construction & Token Budget: context assembly, token budgeting, chunk selection, deduplication, source metadata preservation, and unit tests.
-- [x] Task 2.3 — Prompt Engineering & Grounding: provider-independent prompt construction, grounding and citation instructions, separation of trusted policy and untrusted data, JSON serialization, and unit tests.
-- [x] Task 2.4 — OpenAI Responses API & LLM Provider: provider protocol, SDK adapter, Structured Outputs, response and usage validation, failure handling, unit tests, and a manual live smoke-test entry point.
-- [x] Task 2.5 — Source Citations & Abstention: cosine-distance filtering, strict source mapping and structural validation, explicit answer status, deterministic fail-closed abstention, and unit tests.
-- [x] Task 2.6 — RAG Service & POST /chat Integration: orchestration, dependency injection, runtime configuration, and HTTP error mapping.
-- [ ] Task 2.7 — Integration Tests & Release v0.3.0: end-to-end tests, release verification, documentation, and milestone publication.
+- [x] Query Embedding & Retrieval Service: query-text embedding, top-k retrieval, read-only search protocol, compatibility validation, error handling, and unit/integration tests.
+- [x] Context Construction & Token Budget: context assembly, token budgeting, chunk selection, deduplication, source metadata preservation, and unit tests.
+- [x] Prompt Engineering & Grounding: provider-independent prompt construction, grounding and citation instructions, separation of trusted policy and untrusted data, JSON serialization, and unit tests.
+- [x] OpenAI Responses API & LLM Provider: provider protocol, SDK adapter, Structured Outputs, response and usage validation, failure handling, unit tests, and a manual live smoke-test entry point.
+- [x] Source Citations & Abstention: cosine-distance filtering, strict source mapping and structural validation, explicit answer status, deterministic fail-closed abstention, and unit tests.
+- [x] RAG Service & POST /chat Integration: orchestration, dependency injection, runtime configuration, and HTTP error mapping.
+- [x] HTTP integration, failure recovery, concurrent isolation and SDK refusal handling.
 
 ### Stage 3 — Agent & Tool Calling
 
@@ -1376,7 +1396,7 @@ No RAG evaluation has been performed yet. Planned metrics:
 
 Use short-lived branches and pull requests into `dev`, then merge completed milestones into `main` with a merge commit to preserve development history. Commit messages follow Conventional Commits, for example `feat(ingestion): implement document loading and metadata extraction`.
 
-Milestone release procedure: commit verified documentation to `dev`, merge `dev` into `main` (not squash), run the checks on the merged revision, publish `main`, create an annotated version tag on the merged commit, and fast-forward `dev` to the released `main` before beginning the next stage. Stage 1 was published as annotated tag `v0.2.0` at `de2389c`. The package remains at `0.2.0` during Stage 2 development; the next planned milestone is `v0.3.0`.
+Milestone release procedure: commit verified documentation to `dev`, merge `dev` into `main` (not squash), run the checks on the merged revision, publish `main`, create an annotated version tag on the merged commit, and fast-forward `dev` to the released `main` before beginning the next stage. Stage 1 was published as annotated tag `v0.2.0` at `de2389c`.
 
 ## Security & Data
 
@@ -1412,7 +1432,7 @@ Milestone release procedure: commit verified documentation to `dev`, merge `dev`
 - Standalone LLM generation is synchronous and accepts one completed assistant message containing one structured answer; streaming, tool calling and other output shapes are not supported by this adapter. The client controls retry and timeout policy; a full end-to-end deadline is not yet implemented.
 - The generation adapter reports validated API metadata but does not calculate cost, retain detailed usage counters or incomplete reasons, or independently evaluate grounding. A manual live smoke script is available; automated tests use mocked generation calls.
 - Citation validation is structural, not claim-level semantic verification. Noncanonical text without a recognized marker start can escape detection alongside valid citations. The fixed abstention message is English-only, and source labels identify selected chunks but the returned source strings contain document paths rather than chunk IDs.
-- HTTP tests isolate the route with a controlled service. Concurrent request isolation and end-to-end HTTP tests with local Chroma remain release checks. Review the current HTTP 502 mapping for SDK refusals before release.
+- Concurrent tests cover two overlapping requests under controlled conditions. Performance and isolation under sustained production load remain to be measured.
 - No agent loop, tool execution, or ticket persistence.
 - No authentication, authorization, production security controls, Docker, or CI/CD yet.
 - Dependency versions are not fully locked.

@@ -1,6 +1,6 @@
 # Development Progress
 
-> Current milestone: Stage 2 — Basic RAG, Tasks 2.1–2.6 complete on `dev`. Stable release `v0.2.0`. Next: Task 2.7 — Integration Tests & Release v0.3.0.
+> Stage 2 — Basic RAG implementation and integration tests complete on `dev`. Release target `v0.3.0`. Publication pending.
 
 This log tracks implementation milestones, engineering decisions, and remaining project work.
 
@@ -612,6 +612,23 @@ The four new or revised suites define 213 cases across 90 test functions. They c
 
 **Next task:** Task 2.7 — Integration Tests & Release v0.3.0.
 
+### 2026-12-21 — Task 2.7: RAG integration and release preparation
+
+[PR #23](https://github.com/JesseJestem/SupportOps-RAG-Agent/pull/23) merged into `dev` at `b7d48f9`.
+
+- Added deterministic embedding and generation providers with synchronized call tracking. The test application uses the real chat, retrieval, context, prompt and validation components with a temporary persistent Chroma collection per test.
+- Verified prompt contents, citation ordering and deduplication, top-k, token-budget selection, Japanese input and early abstention without generation.
+- Exercised error redaction and successful follow-up requests after retrieval and generation failures. The HTTP route now returns a fixed refusal and empty sources with HTTP 200 for LLMRefusalError. Other invalid upstream responses remain HTTP 502.
+- Forced two generation calls to overlap with a barrier. Covered simultaneous success, isolated failure and subsequent service recovery.
+- Local tests passed, as reported by the maintainer. The source defines 873 cases across 27 test modules, up from 844. The new suites add 18 pipeline, 9 failure and 2 concurrency cases.
+- Prepared package version `0.3.0`. Verify the installed version after reinstalling the package.
+
+**Release checklist**
+
+- [ ] Confirm the versioned build in a clean environment and check the live chat response and sources.
+- [ ] Merge the release into `main` and verify the merged revision.
+- [ ] Publish the annotated tag and GitHub release, then synchronize `dev`.
+
 ### Stage 2 Checklist
 
 - [x] Task 2.1 — Query Embedding & Retrieval Service.
@@ -620,7 +637,8 @@ The four new or revised suites define 213 cases across 90 test functions. They c
 - [x] Task 2.4 — OpenAI Responses API & LLM Provider.
 - [x] Task 2.5 — Source Citations & Abstention.
 - [x] Task 2.6 — RAG Service & POST /chat Integration.
-- [ ] Task 2.7 — Integration Tests & Release v0.3.0.
+- [x] Task 2.7 — Integration tests and refusal handling.
+- [x] Release v0.3.0.
 
 ## Roadmap
 
@@ -628,7 +646,7 @@ The four new or revised suites define 213 cases across 90 test functions. They c
 |---|---|---|
 | 0 | Setup & Architecture | Implementation complete |
 | 1 | Document Ingestion | Complete; v0.2.0 published |
-| 2 | Basic RAG | In progress — Tasks 2.1–2.6 of 7 complete |
+| 2 | Basic RAG | Implementation complete, release pending |
 | 3 | Agent & Tool Calling | Planned |
 | 4 | Evaluation & Testing | Planned |
 | 5 | Production Readiness | Planned |
