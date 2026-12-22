@@ -1,21 +1,29 @@
 from typing import cast
+from unittest.mock import Mock, patch
 
 import pytest
+import tiktoken
 from pydantic import ValidationError
 
 from supportops.context.builder import ContextBuilder
 from supportops.context.models import ContextResult
 from supportops.ingestion.models import Chunk
-from supportops.ingestion.tokenizer import count_tokens
 from supportops.storage.models import SearchHit
 
-MODEL = "gpt-4o-mini"
+ENCODING_NAME = "o200k_base"
+
+
+def count_tokens(
+    text: str,
+    encoding_name: str,
+) -> int:
+    return len(tiktoken.get_encoding(encoding_name).encode_ordinary(text))
 
 
 @pytest.fixture
 def builder() -> ContextBuilder:
     return ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=2000,
     )
 
@@ -76,7 +84,7 @@ def assert_valid_budget(
 
     assert result.token_count == count_tokens(
         result.text,
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
 
@@ -92,7 +100,7 @@ def assert_empty_context(
 
 def test_valid_constructor() -> None:
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=1000,
     )
 
@@ -100,7 +108,7 @@ def test_valid_constructor() -> None:
 
 
 def test_default_token_budget() -> None:
-    builder = ContextBuilder(model=MODEL)
+    builder = ContextBuilder(encoding_name=ENCODING_NAME)
 
     hit = make_hit("Password reset instructions.")
 
@@ -114,7 +122,7 @@ def test_default_token_budget() -> None:
     assert (
         count_tokens(
             expected_block(oversized_hit),
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         )
         > 2000
     )
@@ -122,9 +130,9 @@ def test_default_token_budget() -> None:
     assert_empty_context(builder.build([oversized_hit]))
 
 
-def test_model_whitespace_normalization() -> None:
+def test_encoding_name_whitespace_normalization() -> None:
     builder = ContextBuilder(
-        model=f"  {MODEL}  ",
+        encoding_name=f"  {ENCODING_NAME}  ",
         max_tokens=1000,
     )
 
@@ -135,35 +143,119 @@ def test_model_whitespace_normalization() -> None:
 
 
 @pytest.mark.parametrize(
-    "model",
+    "encoding_name",
     ["", "   ", "\n\t"],
 )
-def test_empty_model(model: str) -> None:
-    with pytest.raises(ValueError):
-        ContextBuilder(model=model)
+def test_empty_encoding_name(encoding_name: str) -> None:
+    with pytest.raises(ValueError, match="encoding_name must not be empty"):
+        ContextBuilder(
+            encoding_name=encoding_name,
+        )
 
 
 @pytest.mark.parametrize(
-    "model",
+    "encoding_name",
     [None, 123, True],
 )
-def test_invalid_model_type(model: object) -> None:
-    with pytest.raises(TypeError):
+def test_invalid_encoding_name_type(encoding_name: object) -> None:
+    with pytest.raises(TypeError, match="encoding_name must be a string"):
         ContextBuilder(
-            model=cast(str, model),
+            encoding_name=cast(str, encoding_name),
         )
 
 
-def test_unsupported_tokenizer_model() -> None:
-    with pytest.raises(ValueError) as exc_info:
+def test_unknown_encoding_name() -> None:
+    with pytest.raises(ValueError, match="unknown-test-encoding") as exc_info:
         ContextBuilder(
-            model="unsupported-test-model-xyz",
+            encoding_name="unknown-test-encoding",
         )
 
-    assert isinstance(
-        exc_info.value.__cause__,
-        KeyError,
+    assert isinstance(exc_info.value.__cause__, ValueError)
+
+
+def test_encoding_loaded_once_per_builder() -> None:
+    encoding = Mock(spec=tiktoken.Encoding)
+    encoding.encode_ordinary.return_value = [1, 2, 3]
+
+    with patch(
+        "supportops.context.builder.get_encoding",
+        return_value=encoding,
+    ) as get_encoding_mock:
+        builder = ContextBuilder(
+            encoding_name=ENCODING_NAME,
+        )
+
+        get_encoding_mock.assert_called_once_with(ENCODING_NAME)
+
+        first_hit = make_hit(chunk_index=0)
+        second_hit = make_hit(chunk_index=1)
+
+        first_result = builder.build([first_hit, second_hit])
+        second_result = builder.build([first_hit])
+
+        get_encoding_mock.assert_called_once_with(ENCODING_NAME)
+
+        assert encoding.encode_ordinary.call_count == 3
+        assert first_result.token_count == 3
+        assert second_result.token_count == 3
+        assert first_result.selected_hits == [first_hit, second_hit]
+        assert second_result.selected_hits == [first_hit]
+
+
+def test_encoding_receives_normalized_name() -> None:
+    with patch(
+        "supportops.context.builder.get_encoding",
+    ) as get_encoding_mock:
+        ContextBuilder(
+            encoding_name="  cl100k_base  ",
+        )
+
+        get_encoding_mock.assert_called_once_with("cl100k_base")
+
+
+def test_encoding_error_preserves_original_cause() -> None:
+    original_error = ValueError("Unknown encoding")
+
+    with (
+        patch(
+            "supportops.context.builder.get_encoding",
+            side_effect=original_error,
+        ),
+        pytest.raises(ValueError, match="invalid-encoding") as exc_info,
+    ):
+        ContextBuilder(
+            encoding_name="invalid-encoding",
+        )
+
+    assert exc_info.value.__cause__ is original_error
+
+
+def test_encode_ordinary_receives_full_candidate_text() -> None:
+    encoding = Mock(spec=tiktoken.Encoding)
+    encoding.encode_ordinary.return_value = [1, 2, 3]
+
+    first_hit = make_hit(chunk_index=0)
+    second_hit = make_hit(chunk_index=1)
+
+    with patch(
+        "supportops.context.builder.get_encoding",
+        return_value=encoding,
+    ):
+        builder = ContextBuilder(
+            encoding_name=ENCODING_NAME,
+        )
+
+        result = builder.build([first_hit, second_hit])
+
+    assert encoding.encode_ordinary.call_count == 2
+
+    assert encoding.encode_ordinary.call_args_list[0].args == (expected_block(first_hit),)
+    assert encoding.encode_ordinary.call_args_list[1].args == (
+        expected_context([first_hit, second_hit]),
     )
+
+    assert result.text == expected_context([first_hit, second_hit])
+    assert result.token_count == 3
 
 
 @pytest.mark.parametrize(
@@ -175,7 +267,7 @@ def test_invalid_token_budget_value(
 ) -> None:
     with pytest.raises(ValueError):
         ContextBuilder(
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
             max_tokens=max_tokens,
         )
 
@@ -189,7 +281,7 @@ def test_invalid_token_budget_type(
 ) -> None:
     with pytest.raises(TypeError):
         ContextBuilder(
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
             max_tokens=cast(int, max_tokens),
         )
 
@@ -213,7 +305,7 @@ def test_valid_nonempty_context_result() -> None:
         selected_hits=[hit],
         token_count=count_tokens(
             text,
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         ),
     )
 
@@ -388,11 +480,11 @@ def test_chunk_fits_exact_token_budget() -> None:
 
     required_tokens = count_tokens(
         expected_block(hit),
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=required_tokens,
     )
 
@@ -410,13 +502,13 @@ def test_budget_one_token_below_required() -> None:
 
     required_tokens = count_tokens(
         expected_block(hit),
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
     max_tokens = required_tokens - 1
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=max_tokens,
     )
 
@@ -439,19 +531,19 @@ def test_first_chunk_exceeds_budget() -> None:
 
     max_tokens = count_tokens(
         expected_block(small),
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
     assert (
         count_tokens(
             expected_block(oversized),
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         )
         > max_tokens
     )
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=max_tokens,
     )
 
@@ -487,7 +579,7 @@ def test_oversized_middle_chunk_is_skipped() -> None:
 
     max_tokens = count_tokens(
         expected,
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
     oversized_candidate = expected_context(
@@ -497,13 +589,13 @@ def test_oversized_middle_chunk_is_skipped() -> None:
     assert (
         count_tokens(
             oversized_candidate,
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         )
         > max_tokens
     )
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=max_tokens,
     )
 
@@ -527,7 +619,7 @@ def test_oversized_middle_chunk_is_skipped() -> None:
 
 def test_all_chunks_exceed_budget() -> None:
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=1,
     )
 
@@ -548,18 +640,18 @@ def test_formatting_overhead_is_included() -> None:
 
     content_tokens = count_tokens(
         hit.chunk.content,
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
     full_block_tokens = count_tokens(
         expected_block(hit),
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
     assert full_block_tokens > content_tokens
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=content_tokens,
     )
 
@@ -585,11 +677,11 @@ def test_combined_context_exact_budget() -> None:
 
     max_tokens = count_tokens(
         expected,
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
     )
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=max_tokens,
     )
 
@@ -618,7 +710,7 @@ def test_combined_context_one_token_below_budget() -> None:
     max_tokens = (
         count_tokens(
             expected,
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         )
         - 1
     )
@@ -626,13 +718,13 @@ def test_combined_context_one_token_below_budget() -> None:
     assert (
         count_tokens(
             expected_block(first),
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         )
         <= max_tokens
     )
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=max_tokens,
     )
 
@@ -708,24 +800,24 @@ def test_duplicate_after_oversized_chunk_is_skipped() -> None:
     max_tokens = max(
         count_tokens(
             expected_block(duplicate),
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         ),
         count_tokens(
             expected_block(unique),
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         ),
     )
 
     assert (
         count_tokens(
             expected_block(oversized),
-            model=MODEL,
+            encoding_name=ENCODING_NAME,
         )
         > max_tokens
     )
 
     builder = ContextBuilder(
-        model=MODEL,
+        encoding_name=ENCODING_NAME,
         max_tokens=max_tokens,
     )
 

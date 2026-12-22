@@ -55,11 +55,12 @@ def build_chat_service(
         llm_provider = OpenAILLMProvider(
             client=client,
             model=config.llm_model,
+            reasoning_effort=config.reasoning_effort,
             max_output_tokens=config.max_output_tokens,
         )
 
         context_builder = ContextBuilder(
-            model=llm_provider.model,
+            encoding_name=config.context_encoding,
             max_tokens=config.max_context_tokens,
         )
 

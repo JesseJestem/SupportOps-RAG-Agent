@@ -106,7 +106,10 @@ def rag_service(
 ) -> ChatService:
     return ChatService(
         retrieval_service=RetrievalService(provider=embedding_provider, store=seeded_store),
-        context_builder=ContextBuilder(model=llm_provider.model, max_tokens=budget),
+        context_builder=ContextBuilder(
+            encoding_name="o200k_base",
+            max_tokens=budget,
+        ),
         prompt_builder=PromptBuilder(),
         llm_provider=llm_provider,
         answer_validator=AnswerValidator(),
