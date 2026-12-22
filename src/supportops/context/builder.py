@@ -1,20 +1,21 @@
+from tiktoken import get_encoding
+
 from supportops.context.models import ContextResult
-from supportops.ingestion.tokenizer import count_tokens, get_encoding
 from supportops.storage.models import SearchHit
 
 
 class ContextBuilder:
     def __init__(
         self,
-        model: str,
+        encoding_name: str,
         max_tokens: int = 2000,
     ) -> None:
-        if not isinstance(model, str):
-            raise TypeError("Model must be a string")
+        if not isinstance(encoding_name, str):
+            raise TypeError("encoding_name must be a string")
 
-        normalized_model = model.strip()
-        if normalized_model == "":
-            raise ValueError("Model must not be empty")
+        normalized_encoding_name = encoding_name.strip()
+        if normalized_encoding_name == "":
+            raise ValueError("encoding_name must not be empty")
 
         if not isinstance(max_tokens, int) or isinstance(max_tokens, bool):
             raise TypeError("max_tokens must be an integer")
@@ -22,11 +23,10 @@ class ContextBuilder:
             raise ValueError("max_tokens must be a positive integer")
 
         try:
-            get_encoding(model=normalized_model)
-        except KeyError as exc:
-            raise ValueError("Unsupported tokenizer model") from exc
+            self._encoding = get_encoding(normalized_encoding_name)
+        except ValueError as exc:
+            raise ValueError(f"Unknown context encoding: {normalized_encoding_name}") from exc
 
-        self._model = normalized_model
         self._max_tokens = max_tokens
 
     def build(
@@ -54,10 +54,7 @@ class ContextBuilder:
 
             candidate_text = "\n\n".join([*blocks, block])
 
-            candidate_token_count = count_tokens(
-                candidate_text,
-                model=self._model,
-            )
+            candidate_token_count = len(self._encoding.encode_ordinary(candidate_text))
 
             if candidate_token_count > self._max_tokens:
                 continue

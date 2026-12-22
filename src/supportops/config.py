@@ -29,6 +29,7 @@ class AppConfig(BaseModel):
 
     embedding_model: NonEmptyStr = "text-embedding-3-small"
     llm_model: NonEmptyStr = "gpt-4o-mini"
+    context_encoding: NonEmptyStr = "o200k_base"
 
     max_context_tokens: int = Field(
         default=2000,

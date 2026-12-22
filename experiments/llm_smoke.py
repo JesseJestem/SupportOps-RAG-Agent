@@ -38,7 +38,7 @@ def main() -> None:
     )
 
     context_builder = ContextBuilder(
-        model=config.llm_model,
+        encoding_name=config.context_encoding,
         max_tokens=config.max_context_tokens,
     )
 

@@ -59,7 +59,7 @@ def build_chat_service(
         )
 
         context_builder = ContextBuilder(
-            model=llm_provider.model,
+            encoding_name=config.context_encoding,
             max_tokens=config.max_context_tokens,
         )
 

@@ -17,6 +17,7 @@ def config(tmp_path: Path) -> AppConfig:
         collection_name="test_knowledge_base",
         embedding_model="text-embedding-3-small",
         llm_model="gpt-4o-mini",
+        context_encoding="cl100k_base",
         max_context_tokens=1500,
         max_output_tokens=400,
         max_distance=0.35,
@@ -169,12 +170,12 @@ def test_context_builder_configuration(
 ) -> None:
     with build_chat_service(config):
         mocks["context"].assert_called_once_with(
-            model=config.llm_model,
+            encoding_name=config.context_encoding,
             max_tokens=config.max_context_tokens,
         )
 
 
-def test_context_builder_uses_llm_provider_model(
+def test_context_builder_encoding_is_independent_of_llm_model(
     config: AppConfig,
     mocks: dict[str, MagicMock],
 ) -> None:
@@ -183,7 +184,8 @@ def test_context_builder_uses_llm_provider_model(
     with build_chat_service(config):
         kwargs = mocks["context"].call_args.kwargs
 
-        assert kwargs["model"] == "resolved-test-model"
+        assert kwargs["encoding_name"] == config.context_encoding
+        assert "model" not in kwargs
 
 
 def test_chat_service_dependencies(

@@ -71,11 +71,9 @@ def assert_abstention(response: ChatResponse) -> None:
     assert response.sources == []
 
 
-def fake_count_tokens(
-    text: str,
-    model: str,
-) -> int:
-    return len(text)
+class FakeEncoding:
+    def encode_ordinary(self, text: str) -> list[int]:
+        return list(range(len(text)))
 
 
 @pytest.fixture(autouse=True)
@@ -84,12 +82,7 @@ def offline_tokenizer(
 ) -> None:
     monkeypatch.setattr(
         "supportops.context.builder.get_encoding",
-        Mock(return_value=object()),
-    )
-
-    monkeypatch.setattr(
-        "supportops.context.builder.count_tokens",
-        fake_count_tokens,
+        Mock(return_value=FakeEncoding()),
     )
 
 
@@ -137,7 +130,7 @@ def make_service(
             retrieval_service,
         ),
         context_builder=ContextBuilder(
-            model="gpt-4o-mini",
+            encoding_name="o200k_base",
             max_tokens=max_tokens,
         ),
         prompt_builder=PromptBuilder(),

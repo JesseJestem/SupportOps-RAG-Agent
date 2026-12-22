@@ -377,3 +377,46 @@ def test_configuration_instances_are_independent() -> None:
     assert first.max_distance == 0.2
     assert second.max_distance == 0.8
     assert first is not second
+
+
+def test_default_context_encoding() -> None:
+    config = AppConfig()
+
+    assert config.context_encoding == "o200k_base"
+
+
+def test_custom_context_encoding() -> None:
+    config = AppConfig(
+        context_encoding="cl100k_base",
+    )
+
+    assert config.context_encoding == "cl100k_base"
+
+
+def test_context_encoding_whitespace_normalization() -> None:
+    config = AppConfig(
+        context_encoding="  o200k_base  ",
+    )
+
+    assert config.context_encoding == "o200k_base"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "   ", "\n\t", None, 123, True, b"o200k_base"],
+)
+def test_invalid_context_encoding(value: object) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        AppConfig.model_validate(
+            {"context_encoding": value},
+        )
+
+    assert exc_info.value.errors()[0]["loc"] == ("context_encoding",)
+
+
+def test_config_accepts_unknown_context_encoding() -> None:
+    config = AppConfig(
+        context_encoding="unknown-test-encoding",
+    )
+
+    assert config.context_encoding == "unknown-test-encoding"
