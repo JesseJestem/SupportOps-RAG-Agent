@@ -40,6 +40,8 @@ from supportops.llm.openai_provider import OpenAILLMProvider
 from supportops.llm.provider import LLMProvider
 from supportops.prompts.models import PromptResult
 
+TEST_MODEL = "test-model"
+
 
 @pytest.fixture
 def mocked_client() -> Iterator[tuple[OpenAI, Mock]]:
@@ -63,7 +65,10 @@ def provider(
 ) -> OpenAILLMProvider:
     client, _ = mocked_client
 
-    return OpenAILLMProvider(client=client)
+    return OpenAILLMProvider(
+        client=client,
+        model=TEST_MODEL,
+    )
 
 
 @pytest.fixture
@@ -146,7 +151,7 @@ def valid_response() -> Response:
     )
 
 
-def test_default_configuration(
+def test_default_max_output_tokens(
     mocked_client: tuple[OpenAI, Mock],
     prompt: PromptResult,
     valid_response: Response,
@@ -154,16 +159,21 @@ def test_default_configuration(
     client, create_mock = mocked_client
     create_mock.return_value = valid_response
 
-    provider = OpenAILLMProvider(client=client)
+    provider = OpenAILLMProvider(
+        client=client,
+        model=TEST_MODEL,
+    )
 
-    assert provider.model == "gpt-4o-mini"
+    assert provider.model == TEST_MODEL
+
+    create_mock.assert_not_called()
 
     provider.generate(prompt)
 
-    assert create_mock.call_args.kwargs["model"] == "gpt-4o-mini"
-    assert create_mock.call_args.kwargs["max_output_tokens"] == 512
-
     create_mock.assert_called_once()
+
+    assert create_mock.call_args.kwargs["model"] == TEST_MODEL
+    assert create_mock.call_args.kwargs["max_output_tokens"] == 512
 
 
 def test_custom_configuration(
@@ -186,10 +196,10 @@ def test_custom_configuration(
 
     provider.generate(prompt)
 
+    create_mock.assert_called_once()
+
     assert create_mock.call_args.kwargs["model"] == "custom-model"
     assert create_mock.call_args.kwargs["max_output_tokens"] == 1024
-
-    create_mock.assert_called_once()
 
 
 def test_model_whitespace_normalization(
@@ -202,14 +212,16 @@ def test_model_whitespace_normalization(
 
     provider = OpenAILLMProvider(
         client=client,
-        model="  gpt-4o-mini  ",
+        model=f"  {TEST_MODEL}  ",
     )
 
-    assert provider.model == "gpt-4o-mini"
+    assert provider.model == TEST_MODEL
 
     provider.generate(prompt)
 
-    assert create_mock.call_args.kwargs["model"] == "gpt-4o-mini"
+    create_mock.assert_called_once()
+
+    assert create_mock.call_args.kwargs["model"] == TEST_MODEL
 
 
 @pytest.mark.parametrize(
@@ -222,7 +234,7 @@ def test_invalid_model_value(
 ) -> None:
     client, create_mock = mocked_client
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="model is empty"):
         OpenAILLMProvider(
             client=client,
             model=model,
@@ -241,7 +253,7 @@ def test_invalid_model_type(
 ) -> None:
     client, create_mock = mocked_client
 
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="model must be a string"):
         OpenAILLMProvider(
             client=client,
             model=cast(str, model),
@@ -260,9 +272,10 @@ def test_invalid_output_budget_value(
 ) -> None:
     client, create_mock = mocked_client
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="max_output_tokens"):
         OpenAILLMProvider(
             client=client,
+            model=TEST_MODEL,
             max_output_tokens=max_output_tokens,
         )
 
@@ -279,9 +292,10 @@ def test_invalid_output_budget_type(
 ) -> None:
     client, create_mock = mocked_client
 
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="max_output_tokens"):
         OpenAILLMProvider(
             client=client,
+            model=TEST_MODEL,
             max_output_tokens=cast(
                 int,
                 max_output_tokens,
@@ -320,7 +334,7 @@ def test_responses_api_request_contract(
     provider.generate(prompt)
 
     create_mock.assert_called_once_with(
-        model="gpt-4o-mini",
+        model=TEST_MODEL,
         input=[
             {
                 "role": "developer",

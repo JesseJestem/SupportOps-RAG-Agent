@@ -20,7 +20,7 @@ class OpenAILLMProvider:
     def __init__(
         self,
         client: OpenAI,
-        model: str = "gpt-4o-mini",
+        model: str,
         max_output_tokens: int = 512,
     ) -> None:
         if not isinstance(model, str):

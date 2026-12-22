@@ -1,5 +1,6 @@
 from openai import OpenAI
 
+from supportops.config import AppConfig
 from supportops.context.builder import ContextBuilder
 from supportops.ingestion.models import Chunk
 from supportops.llm.openai_provider import OpenAILLMProvider
@@ -8,7 +9,7 @@ from supportops.storage.models import SearchHit
 
 
 def main() -> None:
-    model = "gpt-4o-mini"
+    config = AppConfig()
 
     query = "How can I reset my password?"
 
@@ -37,8 +38,8 @@ def main() -> None:
     )
 
     context_builder = ContextBuilder(
-        model=model,
-        max_tokens=2000,
+        model=config.llm_model,
+        max_tokens=config.max_context_tokens,
     )
 
     context = context_builder.build([hit])
@@ -56,8 +57,8 @@ def main() -> None:
     ) as client:
         provider = OpenAILLMProvider(
             client=client,
-            model=model,
-            max_output_tokens=512,
+            model=config.llm_model,
+            max_output_tokens=config.max_output_tokens,
         )
 
         result = provider.generate(prompt)
