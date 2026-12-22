@@ -34,8 +34,20 @@ The pipeline looks up previous chunk IDs and removes obsolete ones only after up
 2. [Filtering](../src/supportops/retrieval/relevance.py) keeps distances at or below the cutoff in the original order.
 3. [Context construction](../src/supportops/context/builder.py) deduplicates chunk IDs. It counts tokens for the full candidate text, including labels and separators, because token counts can change at text boundaries. It skips oversized chunks and continues. Empty selection ends generation before the model call.
 4. [Prompt construction](../src/supportops/prompts/builder.py) keeps static instructions in the developer message and serializes the question, context and allowed labels as JSON in the user message.
-5. The [Responses API adapter](../src/supportops/llm/openai_provider.py) expects one completed assistant message with one text item. It validates structured JSON containing an answer and a status of `answered` or `abstained`. It records the response ID, returned model and optional token usage.
+5. The [Responses API adapter](../src/supportops/llm/openai_provider.py) sends the configured model, reasoning effort and output token limit with a strict JSON schema. It expects one completed assistant message with one text item. It validates the answer and a status of `answered` or `abstained`. It records the response ID, returned model and optional token usage.
 6. [Citation validation](../src/supportops/citations/validator.py) maps one-based markers such as `[Source 1]` to selected chunks. Repeated labels appear once. Different labels can resolve to the same document. The scanner can miss unconventional references.
+
+### Model configuration and tokenization
+
+[AppConfig](../src/supportops/config.py) defines the default generation model and reasoning effort. Bootstrap passes both settings explicitly to the LLM provider.
+
+The application supports three reasoning levels: `none`, `low` and `medium`. The [shared type](../src/supportops/llm/models.py) defines the accepted values. The provider validates the selected level before sending it through `reasoning.effort`.
+
+The generation model and context encoding are configured independently. The context builder loads its encoding once during initialization and uses `encode_ordinary()` to count tokens in formatted evidence.
+
+The default context encoding is `o200k_base`. It provides a local estimate for context selection. Actual API token usage may differ. The context budget excludes developer instructions, request framing and generated output.
+
+The [ingestion tokenizer](../src/supportops/ingestion/tokenizer.py) continues to use the embedding model for tokenization. Changing the generation model alone does not require reindexing. Switching to an incompatible embedding model requires rebuilding the document vectors.
 
 ### Standalone search tool
 
@@ -61,6 +73,7 @@ The [chat route](../src/supportops/api/chat.py) maps application exceptions to H
 | Query embedding or vector lookup fails | `RetrievalError` |
 | Unknown tool or invalid search arguments | `UnknownToolError` or `ToolValidationError` |
 | Tool retrieval fails | `ToolExecutionError` with the original cause |
+| Unknown context encoding | `ValueError` during context builder initialization |
 
 ## Runtime configuration
 
@@ -71,9 +84,11 @@ Pass a frozen [AppConfig](../src/supportops/config.py) to `create_app` to overri
 | `chroma_path` | `.chroma` | Local database directory |
 | `collection_name` | `supportops_knowledge_base` | Indexed collection |
 | `embedding_model` | `text-embedding-3-small` | Must match the embedding provider |
-| `llm_model` | `gpt-4o-mini` | Selects generation model and context tokenizer |
+| `llm_model` | `gpt-6-luna` | Generation model for the Responses API |
+| `reasoning_effort` | `none` | Supported values are `none`, `low` and `medium` |
+| `context_encoding` | `o200k_base` | Local encoding for context token estimation |
 | `max_context_tokens` | 2000 | Positive limit for formatted evidence only |
-| `max_output_tokens` | 512 | Positive generation limit |
+| `max_output_tokens` | 512 | Generation limit including reasoning tokens |
 | `max_distance` | 0.6 | Finite cosine distance from 0 to 2 |
 | `timeout` | 30 seconds | Positive SDK timeout |
 | `max_retries` | 2 | Nonnegative SDK retry limit |
@@ -93,5 +108,13 @@ Run `python -m supportops.cli --help` from the repository root. The [CLI](../src
 | `--batch-size` | 32 | 1–32 texts per embedding request |
 
 Exit code 0 means success or help, 1 means execution failed, and 2 means argument parsing or ingestion configuration failed.
+
+## Testing and continuous integration
+
+The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests targeting `dev` and `main`. It uses Python 3.13 on Ubuntu with pip caching and read-only repository permissions.
+
+The workflow runs dependency checks, Ruff, mypy and pytest without OpenAI credentials. Integration tests use local Chroma and substitute providers.
+
+The [LLM smoke test](../experiments/llm_smoke.py) sends a live request using fictional evidence and the configured generation settings. It runs separately from CI and requires an API key.
 
 The [concurrency experiment](../experiments/README.md) runs in a separate application.

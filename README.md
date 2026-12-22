@@ -2,7 +2,7 @@
 
 SupportOps answers SaaS support questions using a knowledge base of fictional help documents. If the answer lacks a valid citation to a retrieved document in the model’s context, the API abstains.
 
-**Status** · v0.3.0 supports indexing and chat with citations. A standalone search tool is implemented but not connected to /chat yet. Ticket creation is planned.
+**Status** · v0.3.0 supports indexing and chat with citations. Development builds use GPT-6 Luna and automated CI. A standalone search tool is implemented but not connected to `/chat` yet. Ticket creation is planned.
 
 ## Example
 
@@ -53,6 +53,7 @@ flowchart TD
 - Replace the whole answer when a citation fails validation or none is present. Removing a bad label would leave the claim in place. [Answer validator](src/supportops/answers/validator.py)
 - Upsert new chunks before deleting stale ones so the old data stays available if the first write fails. [Ingestion pipeline](src/supportops/ingestion/pipeline.py)
 - Define providers with Python protocols so tests can inject substitutes and avoid paid calls. [Embeddings](src/supportops/embeddings/provider.py) · [Generation](src/supportops/llm/provider.py)
+- Configure the generation model, reasoning effort and context encoding independently. [Configuration](src/supportops/config.py) · [Context builder](src/supportops/context/builder.py)
 
 ## Quickstart
 
@@ -63,6 +64,8 @@ git clone https://github.com/JesseJestem/SupportOps-RAG-Agent.git
 cd SupportOps-RAG-Agent
 python -m venv .venv
 ```
+
+The `main` branch contains the stable release. To try the latest development changes, run `git switch dev` before installing dependencies.
 
 On Linux or macOS, use `python3` if needed. Activate the environment and enter your API key at the hidden prompt. Indexing and live chat can incur charges.
 
@@ -96,12 +99,18 @@ In a second terminal, run this command. In Windows PowerShell use `curl.exe` in 
 echo '{"message":"How long does a password reset link last?"}' | curl -sS -H "Content-Type: application/json" --data-binary '@-' http://127.0.0.1:8000/chat
 ```
 
-## Testing
+## Testing and CI
 
-- [Integration tests](tests/integration/) cover source mapping, abstention, failure recovery and overlapping requests using local Chroma and substitute providers.
-- Run `python -m pytest -q` after installation. An uncached first run downloads the tokenizer vocabulary through tiktoken.
+[GitHub Actions](.github/workflows/ci.yml) runs dependency checks, linting, formatting, static type checks and tests on pushes and pull requests targeting `dev` and `main`.
+
+Automated tests use substitute providers and local Chroma without paid model calls. An uncached first run downloads the tokenizer vocabulary through tiktoken.
+
+- Check dependencies with `python -m pip check`.
 - Check style with `python -m ruff check .` and `python -m ruff format --check .`.
 - Check types with `python -m mypy src tests experiments`.
+- Run tests with `python -m pytest -q`.
+
+[Integration tests](tests/integration/) cover source mapping, abstention, failure recovery and overlapping requests.
 
 ## Evaluation
 
@@ -111,18 +120,18 @@ Retrieval and answer quality have yet to be measured. The cosine distance cutoff
 
 - Citation checks can confirm a source label even when the passage does not support the claim.
 - The context budget excludes instructions, request framing and output tokens.
+- Local token counts are estimates and may differ from API usage.
 - Reindexing retains documents removed from disk.
 - The API has no authentication or authorization layer.
 - Chat runs synchronously and has no end-to-end deadline.
 
 ## Roadmap
 
-1. Add CI that runs without paid model calls.
-2. Connect tool calls to a bounded agent loop and require confirmation for mock tickets.
-3. Publish a reproducible evaluation of retrieval, answers and abstention.
-4. Package the service with Docker and add structured logging.
-5. Host a demo with fictional data.
+1. Connect tool calls to a bounded agent loop and require confirmation for mock tickets.
+2. Publish a reproducible evaluation of retrieval, answers and abstention.
+3. Package the service with Docker and add structured logging.
+4. Host a demo with fictional data.
 
 ## Tech stack
 
-Python, FastAPI, Pydantic, OpenAI Responses API (gpt-4o-mini), Chroma, tiktoken, pytest · [Architecture](docs/architecture.md) · [Progress](PROGRESS.md) · [MIT license](LICENSE)
+Python, FastAPI, Pydantic, OpenAI Responses API (GPT-6 Luna on `dev`), Chroma, tiktoken, pytest, GitHub Actions · [Architecture](docs/architecture.md) · [Progress](PROGRESS.md) · [MIT license](LICENSE)
