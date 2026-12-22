@@ -2,7 +2,7 @@
 
 SupportOps answers SaaS support questions using a knowledge base of fictional help documents. If the answer lacks a valid citation to a retrieved document in the model’s context, the API abstains.
 
-**Status** · v0.3.0 supports indexing and chat with citations. On `dev`, a standalone search tool works outside `/chat`. Agent integration and ticket creation are pending.
+**Status** · v0.3.0 supports indexing and chat with citations. A standalone search tool is implemented but not connected to /chat yet. Ticket creation is planned.
 
 ## Example
 
@@ -59,7 +59,7 @@ flowchart TD
 Use Python 3.12+ and Git. Run these commands in PowerShell or Bash.
 
 ```bash
-git clone --branch dev https://github.com/JesseJestem/SupportOps-RAG-Agent.git
+git clone https://github.com/JesseJestem/SupportOps-RAG-Agent.git
 cd SupportOps-RAG-Agent
 python -m venv .venv
 ```
@@ -98,10 +98,10 @@ echo '{"message":"How long does a password reset link last?"}' | curl -sS -H "Co
 
 ## Testing
 
-[Integration tests](tests/integration/) cover source mapping, abstention, failure recovery and overlapping requests using local Chroma and substitute providers.<br>
-Run `python -m pytest -q` after installation. An uncached first run downloads the tokenizer vocabulary through tiktoken.<br>
-Check style with `python -m ruff check .` and `python -m ruff format --check .`.<br>
-Check types with `python -m mypy src tests experiments`.
+- [Integration tests](tests/integration/) cover source mapping, abstention, failure recovery and overlapping requests using local Chroma and substitute providers.
+- Run `python -m pytest -q` after installation. An uncached first run downloads the tokenizer vocabulary through tiktoken.
+- Check style with `python -m ruff check .` and `python -m ruff format --check .`.
+- Check types with `python -m mypy src tests experiments`.
 
 ## Evaluation
 
@@ -117,10 +117,11 @@ Retrieval and answer quality have yet to be measured. The cosine distance cutoff
 
 ## Roadmap
 
-1. Add CI and publish a reproducible evaluation.
-2. Connect model tool calls to a bounded agent loop and require confirmation for mock tickets.
-3. Package the service with Docker and add structured logging.
-4. Host a demo with fictional data.
+1. Add CI that runs without paid model calls.
+2. Connect tool calls to a bounded agent loop and require confirmation for mock tickets.
+3. Publish a reproducible evaluation of retrieval, answers and abstention.
+4. Package the service with Docker and add structured logging.
+5. Host a demo with fictional data.
 
 ## Tech stack
 

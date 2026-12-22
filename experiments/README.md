@@ -25,6 +25,6 @@ python -m experiments.benchmark
 | `/async-nonblocking` | `asyncio.sleep` yields to other requests | ~2 s | 2.00 s |
 | `/async-thread` | `asyncio.to_thread` moves the wait to a worker | ~2 s | 2.01 s |
 
-The historical timings come from the previous project README. It records Linux, Python 3.13.5, FastAPI 0.128.2, Uvicorn 0.48.0 and httpx 0.28.1. The current benchmark imports httpx2. The two clients and local scheduling can affect timings.
+Recorded on Linux with Python 3.13.5, FastAPI 0.128.2, Uvicorn 0.48.0 and httpx 0.28.1. The current benchmark imports httpx2. The two clients and local scheduling can affect timings.
 
 With one worker, a blocking sleep inside an async handler makes the five waits run in sequence. The other handlers allow the waits to overlap when enough threads are available. This experiment measures simulated waiting and says nothing about retrieval or generation latency.

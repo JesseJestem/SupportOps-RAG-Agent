@@ -37,7 +37,7 @@ The pipeline looks up previous chunk IDs and removes obsolete ones only after up
 5. The [Responses API adapter](../src/supportops/llm/openai_provider.py) expects one completed assistant message with one text item. It validates structured JSON containing an answer and a status of `answered` or `abstained`. It records the response ID, returned model and optional token usage.
 6. [Citation validation](../src/supportops/citations/validator.py) maps one-based markers such as `[Source 1]` to selected chunks. Repeated labels appear once. Different labels can resolve to the same document. The scanner can miss unconventional references.
 
-### Standalone search tool on dev
+### Standalone search tool
 
 [Dispatch](../src/supportops/tools/calls.py) accepts a call ID, tool name and raw JSON arguments. It checks the name before parsing and rejects duplicate keys. The [argument contract](../src/supportops/tools/models.py) permits only a trimmed `query` of 1–2,000 characters.
 
@@ -71,7 +71,7 @@ Pass a frozen [AppConfig](../src/supportops/config.py) to `create_app` to overri
 | `chroma_path` | `.chroma` | Local database directory |
 | `collection_name` | `supportops_knowledge_base` | Indexed collection |
 | `embedding_model` | `text-embedding-3-small` | Must match the embedding provider |
-| `llm_model` | [Tech stack](../README.md#tech-stack) | Selects generation model and context tokenizer |
+| `llm_model` | `gpt-4o-mini` | Selects generation model and context tokenizer |
 | `max_context_tokens` | 2000 | Positive limit for formatted evidence only |
 | `max_output_tokens` | 512 | Positive generation limit |
 | `max_distance` | 0.6 | Finite cosine distance from 0 to 2 |

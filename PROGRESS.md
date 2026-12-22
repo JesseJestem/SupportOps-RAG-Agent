@@ -1,12 +1,12 @@
-# Now
+# Progress
 
-The chat API retrieves documents, generates answers and checks citations.<br>
-Work on tool calling has reached standalone knowledge search. The chat route still calls retrieval directly.<br>
-Next, add continuous integration and measure retrieval and answer quality before connecting the agent.
+## Now
+
+- **Working:** the chat API retrieves documents, generates answers and checks citations.
+- **In progress:** knowledge search works as a standalone tool. The chat route does not use it yet.
+- **Next:** add CI, then connect the tool to a bounded agent loop.
 
 ## Milestones
-
-Dates follow the tagged commits in Japan time.
 
 | Version | Date | What the system can do |
 |---|---|---|
@@ -28,9 +28,9 @@ Dates follow the tagged commits in Japan time.
 ## Next
 
 - [ ] Run pytest, Ruff and mypy in GitHub Actions without live model calls.
-- [ ] Build a labeled question set with expected sources and cases that require abstention.
-- [ ] Compare retrieval thresholds and report Recall@K, MRR, groundedness and abstention accuracy on held-out cases.
 - [ ] Connect search to a bounded agent loop and match each result to its call ID.
 - [ ] Require explicit confirmation for mock tickets and prevent duplicate writes on retries.
+- [ ] Build a labeled question set with expected sources and cases that require abstention.
+- [ ] Compare retrieval thresholds and report Recall@K, MRR, groundedness and abstention accuracy on held-out cases.
 - [ ] Package the API with Docker and add structured logs that omit secrets.
 - [ ] Publish a hosted demo with fictional data and examples of answers and abstentions.
