@@ -34,6 +34,7 @@ from supportops.llm.exceptions import (
 from supportops.llm.models import (
     GeneratedAnswer,
     LLMResult,
+    ReasoningEffort,
     TokenUsage,
 )
 from supportops.llm.openai_provider import OpenAILLMProvider
@@ -41,6 +42,7 @@ from supportops.llm.provider import LLMProvider
 from supportops.prompts.models import PromptResult
 
 TEST_MODEL = "test-model"
+TEST_REASONING: ReasoningEffort = "none"
 
 
 @pytest.fixture
@@ -67,6 +69,7 @@ def provider(
 
     return OpenAILLMProvider(
         client=client,
+        reasoning_effort=TEST_REASONING,
         model=TEST_MODEL,
     )
 
@@ -161,6 +164,7 @@ def test_default_max_output_tokens(
 
     provider = OpenAILLMProvider(
         client=client,
+        reasoning_effort=TEST_REASONING,
         model=TEST_MODEL,
     )
 
@@ -186,6 +190,7 @@ def test_custom_configuration(
 
     provider = OpenAILLMProvider(
         client=client,
+        reasoning_effort=TEST_REASONING,
         model="custom-model",
         max_output_tokens=1024,
     )
@@ -212,6 +217,7 @@ def test_model_whitespace_normalization(
 
     provider = OpenAILLMProvider(
         client=client,
+        reasoning_effort=TEST_REASONING,
         model=f"  {TEST_MODEL}  ",
     )
 
@@ -237,6 +243,7 @@ def test_invalid_model_value(
     with pytest.raises(ValueError, match="model is empty"):
         OpenAILLMProvider(
             client=client,
+            reasoning_effort=TEST_REASONING,
             model=model,
         )
 
@@ -256,6 +263,7 @@ def test_invalid_model_type(
     with pytest.raises(TypeError, match="model must be a string"):
         OpenAILLMProvider(
             client=client,
+            reasoning_effort=TEST_REASONING,
             model=cast(str, model),
         )
 
@@ -275,6 +283,7 @@ def test_invalid_output_budget_value(
     with pytest.raises(ValueError, match="max_output_tokens"):
         OpenAILLMProvider(
             client=client,
+            reasoning_effort=TEST_REASONING,
             model=TEST_MODEL,
             max_output_tokens=max_output_tokens,
         )
@@ -295,6 +304,7 @@ def test_invalid_output_budget_type(
     with pytest.raises(TypeError, match="max_output_tokens"):
         OpenAILLMProvider(
             client=client,
+            reasoning_effort=TEST_REASONING,
             model=TEST_MODEL,
             max_output_tokens=cast(
                 int,
@@ -346,6 +356,7 @@ def test_responses_api_request_contract(
             },
         ],
         max_output_tokens=512,
+        reasoning={"effort": TEST_REASONING},
         store=False,
         text={
             "format": {
@@ -1122,3 +1133,96 @@ def test_abstention_is_not_sdk_refusal(
     assert result.answer == "Insufficient context."
 
     create_mock.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "reasoning_effort",
+    ["none", "low", "medium"],
+)
+def test_reasoning_effort_forwarded_to_sdk(
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+    valid_response: Response,
+    reasoning_effort: ReasoningEffort,
+) -> None:
+    client, create_mock = mocked_client
+    create_mock.return_value = valid_response
+
+    provider = OpenAILLMProvider(
+        client=client,
+        model=TEST_MODEL,
+        reasoning_effort=reasoning_effort,
+    )
+
+    create_mock.assert_not_called()
+
+    provider.generate(prompt)
+
+    create_mock.assert_called_once()
+
+    kwargs = create_mock.call_args.kwargs
+
+    assert kwargs["model"] == TEST_MODEL
+    assert kwargs["reasoning"] == {"effort": reasoning_effort}
+    assert kwargs["max_output_tokens"] == 512
+    assert "reasoning_effort" not in kwargs
+
+
+@pytest.mark.parametrize(
+    "reasoning_effort",
+    [
+        "high",
+        "xhigh",
+        "max",
+        "invalid",
+        "",
+        "   ",
+        "NONE",
+        "LOW",
+        " low ",
+        "\nmedium\t",
+    ],
+)
+def test_invalid_reasoning_effort_value(
+    mocked_client: tuple[OpenAI, Mock],
+    reasoning_effort: str,
+) -> None:
+    client, create_mock = mocked_client
+
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        OpenAILLMProvider(
+            client=client,
+            model=TEST_MODEL,
+            reasoning_effort=cast(ReasoningEffort, reasoning_effort),
+        )
+
+    create_mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reasoning_effort",
+    [
+        None,
+        123,
+        True,
+        False,
+        1.5,
+        [],
+        {},
+        b"low",
+    ],
+)
+def test_invalid_reasoning_effort_type(
+    mocked_client: tuple[OpenAI, Mock],
+    reasoning_effort: object,
+) -> None:
+    client, create_mock = mocked_client
+
+    with pytest.raises(TypeError, match="reasoning_effort"):
+        OpenAILLMProvider(
+            client=client,
+            model=TEST_MODEL,
+            reasoning_effort=cast(ReasoningEffort, reasoning_effort),
+        )
+
+    create_mock.assert_not_called()

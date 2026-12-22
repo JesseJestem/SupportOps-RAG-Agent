@@ -8,6 +8,8 @@ from pydantic import (
     StringConstraints,
 )
 
+from supportops.llm.models import ReasoningEffort
+
 NonEmptyStr = Annotated[
     str,
     StringConstraints(
@@ -28,7 +30,8 @@ class AppConfig(BaseModel):
     collection_name: NonEmptyStr = "supportops_knowledge_base"
 
     embedding_model: NonEmptyStr = "text-embedding-3-small"
-    llm_model: NonEmptyStr = "gpt-4o-mini"
+    llm_model: NonEmptyStr = "gpt-6-luna"
+    reasoning_effort: ReasoningEffort = "none"
     context_encoding: NonEmptyStr = "o200k_base"
 
     max_context_tokens: int = Field(

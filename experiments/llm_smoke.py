@@ -58,6 +58,7 @@ def main() -> None:
         provider = OpenAILLMProvider(
             client=client,
             model=config.llm_model,
+            reasoning_effort=config.reasoning_effort,
             max_output_tokens=config.max_output_tokens,
         )
 

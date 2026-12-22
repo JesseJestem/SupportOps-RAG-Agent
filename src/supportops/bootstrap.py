@@ -55,6 +55,7 @@ def build_chat_service(
         llm_provider = OpenAILLMProvider(
             client=client,
             model=config.llm_model,
+            reasoning_effort=config.reasoning_effort,
             max_output_tokens=config.max_output_tokens,
         )
 

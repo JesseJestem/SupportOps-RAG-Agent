@@ -16,7 +16,8 @@ def config(tmp_path: Path) -> AppConfig:
         chroma_path=tmp_path / "chroma",
         collection_name="test_knowledge_base",
         embedding_model="text-embedding-3-small",
-        llm_model="gpt-4o-mini",
+        llm_model="custom-llm-model",
+        reasoning_effort="medium",
         context_encoding="cl100k_base",
         max_context_tokens=1500,
         max_output_tokens=400,
@@ -160,6 +161,7 @@ def test_llm_provider_configuration(
         mocks["llm"].assert_called_once_with(
             client=client,
             model=config.llm_model,
+            reasoning_effort=config.reasoning_effort,
             max_output_tokens=config.max_output_tokens,
         )
 

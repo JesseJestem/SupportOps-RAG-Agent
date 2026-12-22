@@ -13,7 +13,9 @@ def test_default_configuration() -> None:
     assert config.collection_name == "supportops_knowledge_base"
 
     assert config.embedding_model == "text-embedding-3-small"
-    assert config.llm_model == "gpt-4o-mini"
+    assert config.llm_model == "gpt-6-luna"
+    assert config.reasoning_effort == "none"
+    assert config.context_encoding == "o200k_base"
 
     assert config.max_context_tokens == 2000
     assert config.max_output_tokens == 512
@@ -29,6 +31,8 @@ def test_custom_configuration(tmp_path: Path) -> None:
         collection_name="test_collection",
         embedding_model="custom-embedding-model",
         llm_model="custom-llm-model",
+        reasoning_effort="low",
+        context_encoding="cl100k_base",
         max_context_tokens=4000,
         max_output_tokens=1024,
         max_distance=0.7,
@@ -41,6 +45,8 @@ def test_custom_configuration(tmp_path: Path) -> None:
 
     assert config.embedding_model == "custom-embedding-model"
     assert config.llm_model == "custom-llm-model"
+    assert config.reasoning_effort == "low"
+    assert config.context_encoding == "cl100k_base"
 
     assert config.max_context_tokens == 4000
     assert config.max_output_tokens == 1024
@@ -335,7 +341,8 @@ def test_configuration_does_not_require_api_key(
 
     config = AppConfig()
 
-    assert config.llm_model == "gpt-4o-mini"
+    assert config.llm_model == "gpt-6-luna"
+    assert config.reasoning_effort == "none"
 
 
 def test_api_key_is_not_part_of_configuration(
@@ -420,3 +427,51 @@ def test_config_accepts_unknown_context_encoding() -> None:
     )
 
     assert config.context_encoding == "unknown-test-encoding"
+
+
+@pytest.mark.parametrize(
+    "reasoning_effort",
+    ["none", "low", "medium"],
+)
+def test_valid_reasoning_effort(
+    reasoning_effort: str,
+) -> None:
+    config = AppConfig.model_validate(
+        {"reasoning_effort": reasoning_effort},
+    )
+
+    assert config.reasoning_effort == reasoning_effort
+
+
+@pytest.mark.parametrize(
+    "reasoning_effort",
+    [
+        "high",
+        "xhigh",
+        "max",
+        "invalid",
+        "",
+        "   ",
+        "LOW",
+        " low ",
+        None,
+        123,
+        True,
+        False,
+        1.5,
+        [],
+        {},
+    ],
+)
+def test_invalid_reasoning_effort(
+    reasoning_effort: object,
+) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        AppConfig.model_validate(
+            {"reasoning_effort": reasoning_effort},
+        )
+
+    error = exc_info.value.errors()[0]
+
+    assert error["loc"] == ("reasoning_effort",)
+    assert error["type"] == "literal_error"
