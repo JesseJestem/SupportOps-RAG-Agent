@@ -19,7 +19,7 @@ from openai.types.responses import (
 )
 from pydantic import ValidationError
 
-from supportops.agents.models import AgentFinalAnswer, AgentToolRequest
+from supportops.agents.models import AgentFinalAnswer, AgentToolOutput, AgentToolRequest
 from supportops.agents.openai_provider import OpenAIAgentProvider
 from supportops.llm.exceptions import (
     LLMIncompleteResponseError,
@@ -1051,3 +1051,354 @@ def test_continuation_is_independent_between_requests(
     assert "Question A" not in second.continuation
 
     assert client.responses.create.call_count == 2
+
+
+# Public continue_with_tool_output method
+
+
+@pytest.fixture
+def tool_request(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> AgentToolRequest:
+    client.responses.create.return_value = make_agent_response(
+        [
+            make_agent_reasoning(),
+            make_agent_function_call(),
+        ]
+    )
+
+    step = provider.start(prompt)
+
+    assert isinstance(step, AgentToolRequest)
+
+    client.responses.create.reset_mock()
+
+    return step
+
+
+@pytest.fixture
+def tool_output(tool_request: AgentToolRequest) -> AgentToolOutput:
+    return AgentToolOutput(
+        call_id=tool_request.call.call_id,
+        output=json.dumps(
+            {
+                "hits": [
+                    {
+                        "source": "password-reset.md",
+                        "text": "Reset your password in settings.",
+                    }
+                ]
+            }
+        ),
+    )
+
+
+def test_continue_returns_final_answer(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    tool_output: AgentToolOutput,
+) -> None:
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_message()],
+        usage=make_agent_usage(),
+    )
+
+    step = provider.continue_with_tool_output(tool_request, tool_output)
+
+    assert isinstance(step, AgentFinalAnswer)
+    assert step.kind == "final_answer"
+    assert step.result.answer == "Reset your password in settings. [Source 1]"
+    assert step.result.status == "answered"
+    assert step.result.model == TEST_MODEL
+    assert step.result.response_id == "resp_123"
+    assert step.result.usage == TokenUsage(
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+    )
+
+    client.responses.create.assert_called_once()
+
+
+def test_continue_preserves_history(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    tool_output: AgentToolOutput,
+) -> None:
+    original_history = json.loads(tool_request.continuation)
+
+    client.responses.create.return_value = make_agent_response([make_agent_message()])
+
+    provider.continue_with_tool_output(tool_request, tool_output)
+
+    client.responses.create.assert_called_once()
+
+    kwargs = client.responses.create.call_args.kwargs
+
+    assert kwargs["input"] == [
+        *original_history,
+        {
+            "type": "function_call_output",
+            "call_id": tool_output.call_id,
+            "output": tool_output.output,
+        },
+    ]
+
+    assert kwargs["store"] is False
+    assert "previous_response_id" not in kwargs
+
+    assert json.loads(tool_request.continuation) == original_history
+
+
+def test_continue_rejects_mismatched_call_id(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+) -> None:
+    output = AgentToolOutput(
+        call_id="call_wrong",
+        output="Search results",
+    )
+
+    with pytest.raises(ValueError, match="Tool call ID mismatch"):
+        provider.continue_with_tool_output(tool_request, output)
+
+    client.responses.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "continuation",
+    [
+        "{invalid-json",
+        "null",
+        "{}",
+        "[]",
+        "[1, 2, 3]",
+        '[{"role": "developer", "content": "Instructions"}]',
+    ],
+    ids=[
+        "malformed-json",
+        "null",
+        "dictionary",
+        "empty-list",
+        "non-dictionary-items",
+        "incomplete-history",
+    ],
+)
+def test_continue_rejects_invalid_continuation(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    tool_output: AgentToolOutput,
+    continuation: str,
+) -> None:
+    invalid_request = tool_request.model_copy(update={"continuation": continuation})
+
+    with pytest.raises(LLMResponseError, match="Invalid continuation"):
+        provider.continue_with_tool_output(invalid_request, tool_output)
+
+    client.responses.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("call_id", "call_modified"),
+        ("name", "create_support_ticket"),
+        ("arguments", '{"query":"different query"}'),
+    ],
+)
+def test_continue_rejects_modified_tool_request(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    field: str,
+    value: str,
+) -> None:
+    modified_call = tool_request.call.model_copy(update={field: value})
+
+    modified_request = tool_request.model_copy(update={"call": modified_call})
+
+    output = AgentToolOutput(
+        call_id=modified_call.call_id,
+        output="Search results",
+    )
+
+    with pytest.raises(
+        LLMResponseError,
+        match="Continuation does not match tool request",
+    ):
+        provider.continue_with_tool_output(modified_request, output)
+
+    client.responses.create.assert_not_called()
+
+
+def test_continue_rejects_missing_function_call(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    tool_output: AgentToolOutput,
+) -> None:
+    history = json.loads(tool_request.continuation)
+
+    history.pop()
+
+    invalid_request = tool_request.model_copy(update={"continuation": json.dumps(history)})
+
+    with pytest.raises(LLMResponseError, match="Invalid continuation"):
+        provider.continue_with_tool_output(invalid_request, tool_output)
+
+    client.responses.create.assert_not_called()
+
+
+def test_continue_rejects_consecutive_function_calls(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    tool_output: AgentToolOutput,
+) -> None:
+    history = json.loads(tool_request.continuation)
+
+    another_call = make_agent_function_call(call_id="call_456")
+
+    history.append(another_call.model_dump(mode="json", exclude_none=True))
+
+    invalid_request = tool_request.model_copy(update={"continuation": json.dumps(history)})
+
+    with pytest.raises(LLMResponseError, match="Invalid continuation"):
+        provider.continue_with_tool_output(invalid_request, tool_output)
+
+    client.responses.create.assert_not_called()
+
+
+def test_continue_rejects_mismatched_historical_output(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    tool_output: AgentToolOutput,
+) -> None:
+    history = json.loads(tool_request.continuation)
+
+    previous_call = make_agent_function_call(call_id="call_previous")
+
+    history[2:2] = [
+        previous_call.model_dump(mode="json", exclude_none=True),
+        {
+            "type": "function_call_output",
+            "call_id": "call_wrong",
+            "output": "Previous search results",
+        },
+    ]
+
+    invalid_request = tool_request.model_copy(update={"continuation": json.dumps(history)})
+
+    with pytest.raises(LLMResponseError, match="Invalid continuation"):
+        provider.continue_with_tool_output(invalid_request, tool_output)
+
+    client.responses.create.assert_not_called()
+
+
+def test_continue_returns_another_tool_request(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    tool_request: AgentToolRequest,
+    tool_output: AgentToolOutput,
+) -> None:
+    second_call = make_agent_function_call(
+        call_id="call_456",
+        arguments='{"query":"account recovery"}',
+    ).model_copy(update={"id": "fc_456"})
+
+    client.responses.create.return_value = make_agent_response(
+        [second_call],
+        usage=make_agent_usage(),
+    ).model_copy(update={"id": "resp_456"})
+
+    step = provider.continue_with_tool_output(tool_request, tool_output)
+
+    assert isinstance(step, AgentToolRequest)
+    assert step.kind == "tool_call"
+    assert step.call.call_id == "call_456"
+    assert step.call.name == "search_knowledge_base"
+    assert step.call.arguments == '{"query":"account recovery"}'
+    assert step.response_id == "resp_456"
+
+    history = json.loads(step.continuation)
+
+    assert history == [
+        *json.loads(tool_request.continuation),
+        {
+            "type": "function_call_output",
+            "call_id": tool_output.call_id,
+            "output": tool_output.output,
+        },
+        second_call.model_dump(mode="json", exclude_none=True),
+    ]
+
+    client.responses.create.assert_called_once()
+
+
+def test_continue_supports_multiple_tool_rounds(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    first_call = make_agent_function_call(call_id="call_123")
+
+    second_call = make_agent_function_call(
+        call_id="call_456",
+        arguments='{"query":"account recovery"}',
+    ).model_copy(update={"id": "fc_456"})
+
+    client.responses.create.side_effect = [
+        make_agent_response([make_agent_reasoning(), first_call]),
+        make_agent_response([second_call]).model_copy(update={"id": "resp_456"}),
+        make_agent_response([make_agent_message()]).model_copy(update={"id": "resp_789"}),
+    ]
+
+    first_step = provider.start(prompt)
+
+    assert isinstance(first_step, AgentToolRequest)
+
+    first_output = AgentToolOutput(
+        call_id=first_step.call.call_id,
+        output="First search results",
+    )
+
+    second_step = provider.continue_with_tool_output(
+        first_step,
+        first_output,
+    )
+
+    assert isinstance(second_step, AgentToolRequest)
+
+    second_output = AgentToolOutput(
+        call_id=second_step.call.call_id,
+        output="Second search results",
+    )
+
+    final_step = provider.continue_with_tool_output(
+        second_step,
+        second_output,
+    )
+
+    assert isinstance(final_step, AgentFinalAnswer)
+    assert final_step.result.status == "answered"
+    assert final_step.result.response_id == "resp_789"
+
+    assert client.responses.create.call_count == 3
+
+    final_input = client.responses.create.call_args_list[2].kwargs["input"]
+
+    assert final_input == [
+        *json.loads(second_step.continuation),
+        {
+            "type": "function_call_output",
+            "call_id": second_output.call_id,
+            "output": second_output.output,
+        },
+    ]
