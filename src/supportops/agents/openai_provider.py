@@ -1,16 +1,33 @@
+import json
 from copy import deepcopy
-from typing import get_args
+from typing import cast, get_args
 
 from openai import APIError, OpenAI
 from openai.types.responses import (
     FunctionToolParam,
     Response,
+    ResponseFunctionToolCall,
     ResponseInputParam,
+    ResponseOutputMessage,
+    ResponseReasoningItem,
 )
+from pydantic import BaseModel, ValidationError
 
-from supportops.llm.exceptions import LLMRequestError
+from supportops.agents.models import (
+    AgentFinalAnswer,
+    AgentStep,
+    AgentToolOutput,
+    AgentToolRequest,
+)
+from supportops.llm.exceptions import (
+    LLMIncompleteResponseError,
+    LLMRequestError,
+    LLMResponseError,
+)
 from supportops.llm.models import GeneratedAnswer, ReasoningEffort
+from supportops.llm.response_parser import parse_llm_response, parse_token_usage
 from supportops.prompts.models import PromptResult
+from supportops.tools.models import ToolCall
 
 
 class OpenAIAgentProvider:
@@ -133,3 +150,228 @@ class OpenAIAgentProvider:
             )
         except APIError as exc:
             raise LLMRequestError("LLM request failed") from exc
+
+    @staticmethod
+    def _serialize_continuation(
+        input_items: ResponseInputParam,
+        response: Response,
+    ) -> str:
+        def dump_item(item: object) -> object:
+            if isinstance(item, BaseModel):
+                return item.model_dump(mode="json", exclude_none=True)
+
+            raise TypeError("Unsupported item type")
+
+        try:
+            return json.dumps(
+                [*input_items, *response.output],
+                default=dump_item,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise LLMResponseError("Invalid continuation state") from exc
+
+    def _parse_tool_request(
+        self,
+        response: Response,
+        input_items: ResponseInputParam,
+        item: ResponseFunctionToolCall,
+    ) -> AgentToolRequest:
+        if item.name != self._tool_definition["name"]:
+            raise LLMResponseError("Unexpected tool name")
+
+        if item.status not in (None, "completed"):
+            raise LLMResponseError("Function call is not completed")
+
+        try:
+            call = ToolCall(
+                call_id=item.call_id,
+                name=item.name,
+                arguments=item.arguments,
+            )
+
+            return AgentToolRequest(
+                call=call,
+                continuation=self._serialize_continuation(input_items, response),
+                model=response.model,
+                response_id=response.id,
+                usage=parse_token_usage(response),
+            )
+        except ValidationError as exc:
+            raise LLMResponseError("Invalid tool request") from exc
+
+    def _parse_step(
+        self,
+        response: Response,
+        input_items: ResponseInputParam,
+    ) -> AgentStep:
+        if response.status == "incomplete":
+            raise LLMIncompleteResponseError("LLM response is incomplete")
+
+        if response.status != "completed":
+            raise LLMResponseError("LLM response is not completed")
+
+        decision: ResponseOutputMessage | ResponseFunctionToolCall | None = None
+
+        for item in response.output:
+            if isinstance(item, ResponseReasoningItem) and item.type == "reasoning":
+                continue
+
+            if not isinstance(item, (ResponseOutputMessage, ResponseFunctionToolCall)):
+                raise LLMResponseError("Unsupported agent output")
+
+            if decision is not None:
+                raise LLMResponseError("Expected exactly one message or function call")
+
+            decision = item
+
+        if isinstance(decision, ResponseOutputMessage) and decision.type == "message":
+            return AgentFinalAnswer(
+                result=parse_llm_response(response),
+            )
+
+        if isinstance(decision, ResponseFunctionToolCall) and decision.type == "function_call":
+            return self._parse_tool_request(
+                response=response,
+                input_items=input_items,
+                item=decision,
+            )
+
+        raise LLMResponseError("Expected one message or function call")
+
+    def start(self, prompt: PromptResult) -> AgentStep:
+        input_items = self._build_initial_input(prompt)
+
+        response = self._create_response(input_items)
+
+        return self._parse_step(response, input_items)
+
+    @staticmethod
+    def _deserialize_continuation(
+        continuation: str,
+    ) -> ResponseInputParam:
+        def is_valid_item(item: dict[str, object]) -> bool:
+            item_type = item.get("type")
+
+            if item_type == "reasoning":
+                ResponseReasoningItem.model_validate(item, strict=True)
+                return True
+
+            if item_type == "function_call":
+                call = ResponseFunctionToolCall.model_validate(item, strict=True)
+                return (
+                    call.status in (None, "completed")
+                    and bool(call.call_id.strip())
+                    and call.call_id == call.call_id.strip()
+                    and bool(call.name.strip())
+                    and call.name == call.name.strip()
+                    and bool(call.arguments.strip())
+                )
+
+            if item_type == "function_call_output":
+                call_id = item.get("call_id")
+                output = item.get("output")
+
+                return (
+                    isinstance(call_id, str)
+                    and bool(call_id.strip())
+                    and call_id == call_id.strip()
+                    and isinstance(output, str)
+                    and bool(output.strip())
+                )
+
+            return False
+
+        try:
+            data = json.loads(continuation)
+
+            if (
+                not isinstance(data, list)
+                or len(data) < 3
+                or not all(isinstance(item, dict) for item in data)
+            ):
+                raise ValueError("Invalid continuation structure")
+
+            if not all(
+                item.get("role") == role
+                and set(item) == {"role", "content"}
+                and isinstance(item.get("content"), str)
+                and bool(item["content"].strip())
+                for item, role in zip(
+                    data[:2],
+                    ("developer", "user"),
+                    strict=True,
+                )
+            ):
+                raise ValueError("Invalid continuation messages")
+
+            if not all(is_valid_item(item) for item in data[2:]):
+                raise ValueError("Invalid continuation item")
+
+            actions = [item for item in data[2:] if item.get("type") != "reasoning"]
+
+            calls = actions[::2]
+            outputs = actions[1::2]
+
+            if (
+                len(calls) != len(outputs) + 1
+                or not all(item["type"] == "function_call" for item in calls)
+                or not all(
+                    output["type"] == "function_call_output"
+                    and output["call_id"] == call["call_id"]
+                    for call, output in zip(calls[:-1], outputs, strict=True)
+                )
+            ):
+                raise ValueError("Invalid continuation sequence")
+
+            return cast(ResponseInputParam, data)
+
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise LLMResponseError("Invalid continuation") from exc
+
+    def continue_with_tool_output(
+        self,
+        request: AgentToolRequest,
+        output: AgentToolOutput,
+    ) -> AgentStep:
+        if not isinstance(request, AgentToolRequest):
+            raise TypeError("request must be an AgentToolRequest")
+
+        if not isinstance(output, AgentToolOutput):
+            raise TypeError("output must be an AgentToolOutput")
+
+        if request.call.call_id != output.call_id:
+            raise ValueError("Tool call ID mismatch")
+
+        input_items = self._deserialize_continuation(request.continuation)
+
+        saved_call = next(
+            (
+                item
+                for item in reversed(input_items)
+                if isinstance(item, dict) and item.get("type") == "function_call"
+            ),
+            None,
+        )
+
+        if (
+            saved_call is None
+            or saved_call.get("call_id") != request.call.call_id
+            or saved_call.get("name") != request.call.name
+            or saved_call.get("arguments") != request.call.arguments
+            or request.call.name != self._tool_definition["name"]
+        ):
+            raise LLMResponseError("Continuation does not match tool request")
+
+        input_items.append(
+            {
+                "type": "function_call_output",
+                "call_id": output.call_id,
+                "output": output.output,
+            }
+        )
+
+        response = self._create_response(input_items)
+
+        return self._parse_step(response, input_items)

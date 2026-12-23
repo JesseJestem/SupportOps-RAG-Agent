@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from typing import cast
 from unittest.mock import Mock
@@ -5,11 +6,28 @@ from unittest.mock import Mock
 import httpx2
 import pytest
 from openai import APIError, APITimeoutError, OpenAI, RateLimitError
-from openai.types.responses import Response, ResponseInputParam
+from openai.types.responses import (
+    Response,
+    ResponseFunctionToolCall,
+    ResponseInputParam,
+    ResponseOutputItem,
+    ResponseOutputMessage,
+    ResponseOutputRefusal,
+    ResponseOutputText,
+    ResponseReasoningItem,
+    ResponseUsage,
+)
+from pydantic import ValidationError
 
+from supportops.agents.models import AgentFinalAnswer, AgentToolRequest
 from supportops.agents.openai_provider import OpenAIAgentProvider
-from supportops.llm.exceptions import LLMRequestError
-from supportops.llm.models import GeneratedAnswer, ReasoningEffort
+from supportops.llm.exceptions import (
+    LLMIncompleteResponseError,
+    LLMRefusalError,
+    LLMRequestError,
+    LLMResponseError,
+)
+from supportops.llm.models import GeneratedAnswer, ReasoningEffort, TokenUsage
 from supportops.prompts.models import PromptResult
 from supportops.services.retrieval import RetrievalService
 from supportops.tools.calls import search_definition
@@ -541,3 +559,495 @@ def test_create_response_preserves_programming_errors(
 
     assert error.value is original_error
     client.responses.create.assert_called_once()
+
+
+# Response parsing helpers
+
+
+def make_agent_response(
+    output: list[ResponseOutputItem],
+    *,
+    status: str = "completed",
+    usage: ResponseUsage | None = None,
+) -> Response:
+    return Response.model_construct(
+        id="resp_123",
+        model=TEST_MODEL,
+        status=status,
+        output=output,
+        usage=usage,
+        incomplete_details=None,
+    )
+
+
+def make_agent_message() -> ResponseOutputMessage:
+    content = ResponseOutputText.model_construct(
+        type="output_text",
+        text=json.dumps(
+            {
+                "answer": "Reset your password in settings. [Source 1]",
+                "status": "answered",
+            }
+        ),
+        annotations=[],
+    )
+
+    return ResponseOutputMessage.model_construct(
+        id="msg_123",
+        type="message",
+        role="assistant",
+        status="completed",
+        content=[content],
+    )
+
+
+def make_agent_function_call(
+    *,
+    name: str = "search_knowledge_base",
+    call_id: str = "call_123",
+    arguments: str = '{"query":"password reset"}',
+    status: str | None = "completed",
+) -> ResponseFunctionToolCall:
+    return ResponseFunctionToolCall.model_construct(
+        id="fc_123",
+        type="function_call",
+        name=name,
+        call_id=call_id,
+        arguments=arguments,
+        status=status,
+    )
+
+
+def make_agent_reasoning() -> ResponseReasoningItem:
+    return ResponseReasoningItem.model_construct(
+        id="rs_123",
+        type="reasoning",
+        summary=[],
+        encrypted_content="encrypted-test-content",
+    )
+
+
+def make_agent_usage() -> ResponseUsage:
+    return ResponseUsage.model_construct(
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+    )
+
+
+# Public start method
+
+
+@pytest.mark.parametrize("with_reasoning", [False, True])
+def test_start_returns_final_answer(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+    with_reasoning: bool,
+) -> None:
+    output: list[ResponseOutputItem] = []
+
+    if with_reasoning:
+        output.append(make_agent_reasoning())
+
+    output.append(make_agent_message())
+
+    client.responses.create.return_value = make_agent_response(
+        output,
+        usage=make_agent_usage(),
+    )
+
+    step = provider.start(prompt)
+
+    assert isinstance(step, AgentFinalAnswer)
+    assert step.kind == "final_answer"
+    assert step.result.answer == "Reset your password in settings. [Source 1]"
+    assert step.result.status == "answered"
+    assert step.result.model == TEST_MODEL
+    assert step.result.response_id == "resp_123"
+    assert step.result.usage == TokenUsage(
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+    )
+
+    client.responses.create.assert_called_once()
+
+    kwargs = client.responses.create.call_args.kwargs
+
+    assert kwargs["input"] == [
+        {
+            "role": "developer",
+            "content": prompt.developer_message,
+        },
+        {
+            "role": "user",
+            "content": prompt.user_message,
+        },
+    ]
+
+
+@pytest.mark.parametrize("with_reasoning", [False, True])
+def test_start_returns_tool_request(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+    with_reasoning: bool,
+) -> None:
+    output: list[ResponseOutputItem] = []
+
+    if with_reasoning:
+        output.append(make_agent_reasoning())
+
+    output.append(make_agent_function_call())
+
+    client.responses.create.return_value = make_agent_response(
+        output,
+        usage=make_agent_usage(),
+    )
+
+    step = provider.start(prompt)
+
+    assert isinstance(step, AgentToolRequest)
+    assert step.kind == "tool_call"
+    assert step.call.call_id == "call_123"
+    assert step.call.name == "search_knowledge_base"
+    assert step.call.arguments == '{"query":"password reset"}'
+
+    assert step.response_id == "resp_123"
+    assert step.model == TEST_MODEL
+    assert step.usage == TokenUsage(
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=120,
+    )
+
+    client.responses.create.assert_called_once()
+
+
+def test_start_rejects_invalid_prompt_before_sdk_call(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+) -> None:
+    with pytest.raises(TypeError, match="PromptResult"):
+        provider.start(cast(PromptResult, None))
+
+    client.responses.create.assert_not_called()
+
+
+# Output combinations
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        [],
+        [make_agent_reasoning()],
+        [make_agent_message(), make_agent_message()],
+        [make_agent_function_call(), make_agent_function_call()],
+        [make_agent_message(), make_agent_function_call()],
+        [make_agent_function_call(), make_agent_message()],
+        [cast(ResponseOutputItem, Mock(type="unknown"))],
+    ],
+    ids=[
+        "empty",
+        "reasoning-only",
+        "two-messages",
+        "two-function-calls",
+        "message-and-function",
+        "function-and-message",
+        "unknown-output",
+    ],
+)
+def test_invalid_agent_output_combinations(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+    output: list[ResponseOutputItem],
+) -> None:
+    client.responses.create.return_value = make_agent_response(output)
+
+    with pytest.raises(LLMResponseError):
+        provider.start(prompt)
+
+    client.responses.create.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_error"),
+    [
+        ("incomplete", LLMIncompleteResponseError),
+        ("failed", LLMResponseError),
+        ("in_progress", LLMResponseError),
+    ],
+)
+def test_invalid_agent_response_status(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+    status: str,
+    expected_error: type[LLMResponseError],
+) -> None:
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_function_call()],
+        status=status,
+    )
+
+    with pytest.raises(expected_error) as error:
+        provider.start(prompt)
+
+    assert type(error.value) is expected_error
+
+
+def test_agent_refusal(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    refusal = ResponseOutputRefusal.model_construct(
+        type="refusal",
+        refusal="Cannot answer.",
+    )
+
+    message = ResponseOutputMessage.model_construct(
+        id="msg_refusal",
+        type="message",
+        role="assistant",
+        status="completed",
+        content=[refusal],
+    )
+
+    client.responses.create.return_value = make_agent_response([message])
+
+    with pytest.raises(LLMRefusalError):
+        provider.start(prompt)
+
+
+# Function call validation
+
+
+def test_unknown_function_name(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_function_call(name="create_support_ticket")]
+    )
+
+    with pytest.raises(LLMResponseError, match="Unexpected tool name"):
+        provider.start(prompt)
+
+
+@pytest.mark.parametrize("status", ["incomplete", "in_progress"])
+def test_unfinished_function_call(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+    status: str,
+) -> None:
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_function_call(status=status)]
+    )
+
+    with pytest.raises(LLMResponseError, match="Function call is not completed"):
+        provider.start(prompt)
+
+
+def test_function_call_without_status_or_usage(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_function_call(status=None)]
+    )
+
+    step = provider.start(prompt)
+
+    assert isinstance(step, AgentToolRequest)
+    assert step.usage is None
+    assert step.call.call_id == "call_123"
+
+
+def test_invalid_function_call_preserves_validation_error(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_function_call(call_id=" ")]
+    )
+
+    with pytest.raises(LLMResponseError) as error:
+        provider.start(prompt)
+
+    assert isinstance(error.value.__cause__, ValidationError)
+
+
+@pytest.mark.parametrize("field", ["id", "model"])
+def test_invalid_tool_request_metadata(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+    field: str,
+) -> None:
+    response = make_agent_response([make_agent_function_call()])
+
+    client.responses.create.return_value = response.model_copy(update={field: " "})
+
+    with pytest.raises(LLMResponseError) as error:
+        provider.start(prompt)
+
+    assert isinstance(error.value.__cause__, ValidationError)
+
+
+def test_tool_request_rejects_invalid_usage(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    usage = ResponseUsage.model_construct(
+        input_tokens=100,
+        output_tokens=20,
+        total_tokens=999,
+    )
+
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_function_call()],
+        usage=usage,
+    )
+
+    with pytest.raises(LLMResponseError) as error:
+        provider.start(prompt)
+
+    assert isinstance(error.value.__cause__, ValidationError)
+
+
+def test_function_arguments_are_not_parsed(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    raw = "{invalid-json"
+
+    client.responses.create.return_value = make_agent_response(
+        [make_agent_function_call(arguments=raw)]
+    )
+
+    step = provider.start(prompt)
+
+    assert isinstance(step, AgentToolRequest)
+    assert step.call.arguments == raw
+
+    client.responses.create.assert_called_once()
+
+
+# Continuation state
+
+
+def test_continuation_preserves_history_and_identifiers(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    prompt: PromptResult,
+) -> None:
+    reasoning = make_agent_reasoning()
+    function_call = make_agent_function_call()
+
+    client.responses.create.return_value = make_agent_response([reasoning, function_call])
+
+    step = provider.start(prompt)
+
+    assert isinstance(step, AgentToolRequest)
+
+    history = json.loads(step.continuation)
+
+    assert history == [
+        {
+            "role": "developer",
+            "content": prompt.developer_message,
+        },
+        {
+            "role": "user",
+            "content": prompt.user_message,
+        },
+        reasoning.model_dump(mode="json", exclude_none=True),
+        function_call.model_dump(mode="json", exclude_none=True),
+    ]
+
+    assert history[2]["encrypted_content"] == "encrypted-test-content"
+    assert history[3]["id"] == "fc_123"
+    assert history[3]["call_id"] == "call_123"
+    assert history[3]["arguments"] == function_call.arguments
+
+
+def test_continuation_handles_dictionary_and_sdk_inputs(
+    provider: OpenAIAgentProvider,
+    input_items: ResponseInputParam,
+) -> None:
+    reasoning = make_agent_reasoning()
+    function_call = make_agent_function_call()
+
+    mixed_input = cast(
+        ResponseInputParam,
+        [*input_items, reasoning],
+    )
+
+    original = deepcopy(mixed_input)
+
+    response = make_agent_response([function_call])
+
+    serialized = provider._serialize_continuation(
+        mixed_input,
+        response,
+    )
+
+    restored = json.loads(serialized)
+
+    assert restored == [
+        *input_items,
+        reasoning.model_dump(mode="json", exclude_none=True),
+        function_call.model_dump(mode="json", exclude_none=True),
+    ]
+
+    assert mixed_input == original
+
+
+def test_continuation_is_independent_between_requests(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+) -> None:
+    first_prompt = PromptResult(
+        developer_message="Use the knowledge base.",
+        user_message="Question A",
+    )
+
+    second_prompt = PromptResult(
+        developer_message="Use the knowledge base.",
+        user_message="Question B",
+    )
+
+    client.responses.create.side_effect = [
+        make_agent_response([make_agent_function_call(call_id="call_A")]),
+        make_agent_response([make_agent_function_call(call_id="call_B")]),
+    ]
+
+    first = provider.start(first_prompt)
+    second = provider.start(second_prompt)
+
+    assert isinstance(first, AgentToolRequest)
+    assert isinstance(second, AgentToolRequest)
+
+    first_history = json.loads(first.continuation)
+    second_history = json.loads(second.continuation)
+
+    assert first_history[1]["content"] == "Question A"
+    assert second_history[1]["content"] == "Question B"
+
+    assert first_history[-1]["call_id"] == "call_A"
+    assert second_history[-1]["call_id"] == "call_B"
+
+    assert "Question B" not in first.continuation
+    assert "Question A" not in second.continuation
+
+    assert client.responses.create.call_count == 2
