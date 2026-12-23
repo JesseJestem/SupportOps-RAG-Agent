@@ -9,6 +9,8 @@ from supportops.tools.models import (
     ToolCall,
 )
 
+MAX_TOOL_ARGUMENT_BYTES = 32 * 1024
+
 
 @dataclass
 class SearchCallResult:
@@ -48,6 +50,12 @@ def parse_search_args(
     arguments: str,
 ) -> KnowledgeSearchArgs:
     try:
+        if (
+            len(arguments) > MAX_TOOL_ARGUMENT_BYTES
+            or len(arguments.encode("utf-8")) > MAX_TOOL_ARGUMENT_BYTES
+        ):
+            raise ToolValidationError("Tool arguments exceed the maximum allowed size")
+
         data = json.loads(
             arguments,
             object_pairs_hook=_unique_fields,
