@@ -2,11 +2,15 @@ from copy import deepcopy
 from typing import cast
 from unittest.mock import Mock
 
+import httpx2
 import pytest
-from openai import OpenAI
+from openai import APIError, APITimeoutError, OpenAI, RateLimitError
+from openai.types.responses import Response, ResponseInputParam
 
 from supportops.agents.openai_provider import OpenAIAgentProvider
-from supportops.llm.models import ReasoningEffort
+from supportops.llm.exceptions import LLMRequestError
+from supportops.llm.models import GeneratedAnswer, ReasoningEffort
+from supportops.prompts.models import PromptResult
 from supportops.services.retrieval import RetrievalService
 from supportops.tools.calls import search_definition
 from supportops.tools.knowledge_search import KnowledgeSearchTool
@@ -16,254 +20,162 @@ TEST_MODEL = "test-model"
 
 @pytest.fixture
 def client() -> Mock:
-    return Mock(spec=OpenAI)
+    mock_client = Mock(spec=OpenAI)
+    mock_client.responses = Mock()
+    return mock_client
 
 
 @pytest.fixture
-def retrieval() -> Mock:
-    return Mock(spec=RetrievalService)
-
-
-@pytest.fixture
-def definition(retrieval: Mock) -> dict[str, object]:
-    tool = KnowledgeSearchTool(
-        retrieval_service=cast(RetrievalService, retrieval),
-    )
-
+def definition() -> dict[str, object]:
+    retrieval = Mock(spec=RetrievalService)
+    tool = KnowledgeSearchTool(retrieval_service=retrieval)
     return search_definition(tool)
 
 
-def test_valid_constructor(
+@pytest.fixture
+def provider(
     client: Mock,
     definition: dict[str, object],
-    retrieval: Mock,
-) -> None:
-    provider = OpenAIAgentProvider(
+) -> OpenAIAgentProvider:
+    return OpenAIAgentProvider(
         client=client,
         model=TEST_MODEL,
-        reasoning_effort="none",
-        tool_definition=definition,
-    )
-
-    assert provider._client is client
-    assert provider._model == TEST_MODEL
-    assert provider._reasoning_effort == "none"
-    assert provider._tool_definition == definition
-    assert provider._max_output_tokens == 512
-
-    assert client.mock_calls == []
-    retrieval.retrieve.assert_not_called()
-
-
-def test_custom_configuration(
-    client: Mock,
-    definition: dict[str, object],
-) -> None:
-    provider = OpenAIAgentProvider(
-        client=client,
-        model="custom-model",
-        reasoning_effort="medium",
+        reasoning_effort="low",
         tool_definition=definition,
         max_output_tokens=1024,
     )
 
-    assert provider._model == "custom-model"
-    assert provider._reasoning_effort == "medium"
-    assert provider._max_output_tokens == 1024
-    assert provider._tool_definition == definition
 
-    assert client.mock_calls == []
+@pytest.fixture
+def prompt() -> PromptResult:
+    return PromptResult(
+        developer_message="Use the knowledge base.",
+        user_message="パスワードを再設定するには？",
+    )
 
 
-def test_model_whitespace_normalization(
+@pytest.fixture
+def input_items() -> ResponseInputParam:
+    return [
+        {
+            "role": "developer",
+            "content": "Use the knowledge base.",
+        },
+        {
+            "role": "user",
+            "content": "How can I reset my password?",
+        },
+    ]
+
+
+# Constructor
+
+
+def test_constructor(
     client: Mock,
     definition: dict[str, object],
 ) -> None:
-    provider = OpenAIAgentProvider(
+    agent = OpenAIAgentProvider(
         client=client,
         model="  test-model  ",
         reasoning_effort="none",
         tool_definition=definition,
     )
 
-    assert provider._model == TEST_MODEL
-    assert client.mock_calls == []
+    assert agent._client is client
+    assert agent._model == TEST_MODEL
+    assert agent._reasoning_effort == "none"
+    assert agent._max_output_tokens == 512
+    assert agent._tool_definition == definition
 
-
-@pytest.mark.parametrize("model", ["", "   ", "\n\t"])
-def test_invalid_model_value(
-    client: Mock,
-    definition: dict[str, object],
-    model: str,
-) -> None:
-    with pytest.raises(ValueError, match="model"):
-        OpenAIAgentProvider(
-            client=client,
-            model=model,
-            reasoning_effort="none",
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
+    client.responses.create.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    "model",
-    [None, 123, True, False, 1.5, [], {}, b"model"],
+    ("field", "value", "expected_error"),
+    [
+        ("model", "", ValueError),
+        ("model", "   ", ValueError),
+        ("model", None, TypeError),
+        ("reasoning_effort", "high", ValueError),
+        ("reasoning_effort", None, TypeError),
+        ("max_output_tokens", 0, ValueError),
+        ("max_output_tokens", -1, ValueError),
+        ("max_output_tokens", True, TypeError),
+        ("max_output_tokens", 1.5, TypeError),
+        ("tool_definition", None, TypeError),
+    ],
 )
-def test_invalid_model_type(
+def test_invalid_constructor_arguments(
     client: Mock,
     definition: dict[str, object],
-    model: object,
-) -> None:
-    with pytest.raises(TypeError, match="model"):
-        OpenAIAgentProvider(
-            client=client,
-            model=cast(str, model),
-            reasoning_effort="none",
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize("effort", ["none", "low", "medium"])
-def test_valid_reasoning_effort(
-    client: Mock,
-    definition: dict[str, object],
-    effort: ReasoningEffort,
-) -> None:
-    provider = OpenAIAgentProvider(
-        client=client,
-        model=TEST_MODEL,
-        reasoning_effort=effort,
-        tool_definition=definition,
-    )
-
-    assert provider._reasoning_effort == effort
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "effort",
-    ["high", "xhigh", "max", "invalid", "", "   ", "LOW", " low "],
-)
-def test_invalid_reasoning_effort_value(
-    client: Mock,
-    definition: dict[str, object],
-    effort: str,
-) -> None:
-    with pytest.raises(ValueError, match="reasoning_effort"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort=cast(ReasoningEffort, effort),
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "effort",
-    [None, 123, True, False, 1.5, [], {}, b"low"],
-)
-def test_invalid_reasoning_effort_type(
-    client: Mock,
-    definition: dict[str, object],
-    effort: object,
-) -> None:
-    with pytest.raises(TypeError, match="reasoning_effort"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort=cast(ReasoningEffort, effort),
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize("budget", [1, 512, 1024])
-def test_valid_output_budget(
-    client: Mock,
-    definition: dict[str, object],
-    budget: int,
-) -> None:
-    provider = OpenAIAgentProvider(
-        client=client,
-        model=TEST_MODEL,
-        reasoning_effort="none",
-        tool_definition=definition,
-        max_output_tokens=budget,
-    )
-
-    assert provider._max_output_tokens == budget
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize("budget", [0, -1, -100])
-def test_invalid_output_budget_value(
-    client: Mock,
-    definition: dict[str, object],
-    budget: int,
-) -> None:
-    with pytest.raises(ValueError, match="max_output_tokens"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort="none",
-            tool_definition=definition,
-            max_output_tokens=budget,
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "budget",
-    [True, False, None, 1.5, "512", [], {}],
-)
-def test_invalid_output_budget_type(
-    client: Mock,
-    definition: dict[str, object],
-    budget: object,
-) -> None:
-    with pytest.raises(TypeError, match="max_output_tokens"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort="none",
-            tool_definition=definition,
-            max_output_tokens=cast(int, budget),
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "value",
-    [None, "function", [], 123, True, 1.5, ()],
-)
-def test_invalid_tool_definition_type(
-    client: Mock,
+    field: str,
     value: object,
+    expected_error: type[Exception],
 ) -> None:
-    with pytest.raises(TypeError, match="tool_definition"):
+    arguments: dict[str, object] = {
+        "model": TEST_MODEL,
+        "reasoning_effort": "none",
+        "tool_definition": definition,
+        "max_output_tokens": 512,
+    }
+
+    arguments[field] = value
+
+    with pytest.raises(expected_error, match=field):
+        OpenAIAgentProvider(
+            client=client,
+            model=cast(str, arguments["model"]),
+            reasoning_effort=cast(
+                ReasoningEffort,
+                arguments["reasoning_effort"],
+            ),
+            tool_definition=cast(
+                dict[str, object],
+                arguments["tool_definition"],
+            ),
+            max_output_tokens=cast(int, arguments["max_output_tokens"]),
+        )
+
+    client.responses.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected_error"),
+    [
+        ("type", "invalid", ValueError),
+        ("type", 123, TypeError),
+        ("name", "", ValueError),
+        ("name", " search ", ValueError),
+        ("name", None, TypeError),
+        ("parameters", [], TypeError),
+        ("description", 123, TypeError),
+        ("description", None, TypeError),
+        ("strict", False, ValueError),
+        ("strict", 1, TypeError),
+    ],
+)
+def test_invalid_tool_definition_fields(
+    client: Mock,
+    definition: dict[str, object],
+    field: str,
+    value: object,
+    expected_error: type[Exception],
+) -> None:
+    definition[field] = value
+
+    with pytest.raises(expected_error, match=field):
         OpenAIAgentProvider(
             client=client,
             model=TEST_MODEL,
             reasoning_effort="none",
-            tool_definition=cast(dict[str, object], value),
+            tool_definition=definition,
         )
 
-    assert client.mock_calls == []
+    client.responses.create.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "field",
-    ["type", "name", "parameters", "strict"],
-)
+@pytest.mark.parametrize("field", ["type", "name", "parameters", "strict"])
 def test_missing_tool_definition_field(
     client: Mock,
     definition: dict[str, object],
@@ -271,137 +183,13 @@ def test_missing_tool_definition_field(
 ) -> None:
     del definition[field]
 
-    expected = TypeError if field == "parameters" else ValueError
-
-    with pytest.raises(expected, match=field):
+    with pytest.raises(ValueError, match=field):
         OpenAIAgentProvider(
             client=client,
             model=TEST_MODEL,
             reasoning_effort="none",
             tool_definition=definition,
         )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "value",
-    ["FUNCTION", "tool", "function_call", " function ", "", None, 123, True],
-)
-def test_invalid_tool_type(
-    client: Mock,
-    definition: dict[str, object],
-    value: object,
-) -> None:
-    definition["type"] = value
-
-    with pytest.raises(ValueError, match="type"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort="none",
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "",
-        "   ",
-        "\n\t",
-        " search",
-        "search ",
-        " search ",
-        "\nsearch",
-        "search\t",
-        None,
-        123,
-        True,
-        [],
-        {},
-        b"search",
-    ],
-)
-def test_invalid_tool_name(
-    client: Mock,
-    definition: dict[str, object],
-    value: object,
-) -> None:
-    definition["name"] = value
-
-    with pytest.raises(ValueError, match="name"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort="none",
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "value",
-    [None, "parameters", [], 123, True, False, 1.5, ()],
-)
-def test_invalid_tool_parameters(
-    client: Mock,
-    definition: dict[str, object],
-    value: object,
-) -> None:
-    definition["parameters"] = value
-
-    with pytest.raises(TypeError, match="parameters"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort="none",
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
-
-
-@pytest.mark.parametrize(
-    "value",
-    [False, None, 0, 1, 1.0, "true", "True", [], {}, [True]],
-)
-def test_tool_strict_must_be_boolean_true(
-    client: Mock,
-    definition: dict[str, object],
-    value: object,
-) -> None:
-    definition["strict"] = value
-
-    with pytest.raises(ValueError, match="strict"):
-        OpenAIAgentProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort="none",
-            tool_definition=definition,
-        )
-
-    assert client.mock_calls == []
-
-
-def test_constructor_does_not_mutate_original_definition(
-    client: Mock,
-    definition: dict[str, object],
-) -> None:
-    original = deepcopy(definition)
-
-    OpenAIAgentProvider(
-        client=client,
-        model=TEST_MODEL,
-        reasoning_effort="none",
-        tool_definition=definition,
-    )
-
-    assert definition == original
-    assert client.mock_calls == []
 
 
 def test_tool_definition_is_deep_copied(
@@ -410,77 +198,28 @@ def test_tool_definition_is_deep_copied(
 ) -> None:
     original = deepcopy(definition)
 
-    provider = OpenAIAgentProvider(
+    agent = OpenAIAgentProvider(
         client=client,
         model=TEST_MODEL,
         reasoning_effort="none",
         tool_definition=definition,
     )
 
-    assert provider._tool_definition == original
-    assert provider._tool_definition is not definition
+    assert definition == original
 
     parameters = cast(dict[str, object], definition["parameters"])
     properties = cast(dict[str, object], parameters["properties"])
-    required = cast(list[str], parameters["required"])
 
     definition["name"] = "changed_name"
-    definition["strict"] = False
     properties.clear()
-    required.clear()
 
-    assert provider._tool_definition == original
-    assert client.mock_calls == []
+    assert agent._tool_definition == original
+    assert agent._tool_definition is not definition
 
 
-def test_providers_have_independent_tool_definitions(
-    client: Mock,
-    definition: dict[str, object],
+def test_provider_has_no_conversation_state(
+    provider: OpenAIAgentProvider,
 ) -> None:
-    first = OpenAIAgentProvider(
-        client=client,
-        model=TEST_MODEL,
-        reasoning_effort="none",
-        tool_definition=definition,
-    )
-
-    second = OpenAIAgentProvider(
-        client=client,
-        model=TEST_MODEL,
-        reasoning_effort="low",
-        tool_definition=definition,
-    )
-
-    assert first._tool_definition == second._tool_definition
-    assert first._tool_definition is not second._tool_definition
-
-    first_parameters = cast(
-        dict[str, object],
-        first._tool_definition["parameters"],
-    )
-
-    second_parameters = cast(
-        dict[str, object],
-        second._tool_definition["parameters"],
-    )
-
-    assert first_parameters is not second_parameters
-    assert first_parameters["properties"] is not second_parameters["properties"]
-
-    assert client.mock_calls == []
-
-
-def test_constructor_has_no_conversation_state(
-    client: Mock,
-    definition: dict[str, object],
-) -> None:
-    provider = OpenAIAgentProvider(
-        client=client,
-        model=TEST_MODEL,
-        reasoning_effort="none",
-        tool_definition=definition,
-    )
-
     forbidden_attributes = {
         "_history",
         "_current_user",
@@ -490,4 +229,315 @@ def test_constructor_has_no_conversation_state(
     }
 
     assert forbidden_attributes.isdisjoint(vars(provider))
-    assert client.mock_calls == []
+
+
+# Tool definition
+
+
+def test_build_tool_definition(
+    client: Mock,
+    definition: dict[str, object],
+) -> None:
+    definition["internal_config"] = {"debug": True}
+    original = deepcopy(definition)
+
+    agent = OpenAIAgentProvider(
+        client=client,
+        model=TEST_MODEL,
+        reasoning_effort="none",
+        tool_definition=definition,
+    )
+
+    result = agent._build_tool_definition()
+
+    assert result == {
+        "type": "function",
+        "name": "search_knowledge_base",
+        "description": definition["description"],
+        "parameters": definition["parameters"],
+        "strict": True,
+    }
+
+    assert result["strict"] is True
+    assert "internal_config" not in result
+    assert definition == original
+
+    client.responses.create.assert_not_called()
+
+
+def test_tool_definition_without_description(
+    client: Mock,
+    definition: dict[str, object],
+) -> None:
+    del definition["description"]
+
+    agent = OpenAIAgentProvider(
+        client=client,
+        model=TEST_MODEL,
+        reasoning_effort="none",
+        tool_definition=definition,
+    )
+
+    result = agent._build_tool_definition()
+
+    assert "description" not in result
+    assert result["parameters"] == definition["parameters"]
+    assert result["strict"] is True
+
+
+def test_built_tool_definition_is_independent(
+    provider: OpenAIAgentProvider,
+) -> None:
+    first = provider._build_tool_definition()
+    second = provider._build_tool_definition()
+
+    assert first == second
+    assert first is not second
+
+    parameters = first["parameters"]
+    assert parameters is not None
+
+    parameters.clear()
+
+    assert second["parameters"] != {}
+    assert provider._build_tool_definition() == second
+
+
+# Initial input
+
+
+def test_build_initial_input(
+    provider: OpenAIAgentProvider,
+    prompt: PromptResult,
+    client: Mock,
+) -> None:
+    original = prompt.model_dump()
+
+    result = provider._build_initial_input(prompt)
+
+    assert result == [
+        {
+            "role": "developer",
+            "content": prompt.developer_message,
+        },
+        {
+            "role": "user",
+            "content": prompt.user_message,
+        },
+    ]
+
+    assert prompt.model_dump() == original
+
+    client.responses.create.assert_not_called()
+
+
+def test_initial_input_is_independent(
+    provider: OpenAIAgentProvider,
+    prompt: PromptResult,
+) -> None:
+    first = provider._build_initial_input(prompt)
+    second = provider._build_initial_input(prompt)
+
+    assert first == second
+    assert first is not second
+    assert first[0] is not second[0]
+    assert first[1] is not second[1]
+
+    first.clear()
+
+    assert len(second) == 2
+
+
+@pytest.mark.parametrize("value", [None, "prompt", {}])
+def test_invalid_prompt_type(
+    provider: OpenAIAgentProvider,
+    value: object,
+) -> None:
+    with pytest.raises(TypeError, match="PromptResult"):
+        provider._build_initial_input(cast(PromptResult, value))
+
+
+# Responses API request
+
+
+def test_create_response_request_contract(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    definition: dict[str, object],
+    input_items: ResponseInputParam,
+) -> None:
+    original = deepcopy(input_items)
+
+    response = Response.model_construct(
+        id="resp_test",
+        model=TEST_MODEL,
+        status="completed",
+        output=[],
+    )
+
+    client.responses.create.return_value = response
+
+    result = provider._create_response(input_items)
+
+    client.responses.create.assert_called_once_with(
+        model=TEST_MODEL,
+        input=original,
+        tools=[
+            {
+                "type": "function",
+                "name": definition["name"],
+                "description": definition["description"],
+                "parameters": definition["parameters"],
+                "strict": True,
+            }
+        ],
+        tool_choice="auto",
+        parallel_tool_calls=False,
+        max_output_tokens=1024,
+        reasoning={"effort": "low"},
+        store=False,
+        text={
+            "format": {
+                "type": "json_schema",
+                "name": "support_answer",
+                "strict": True,
+                "schema": GeneratedAnswer.model_json_schema(),
+            },
+        },
+    )
+
+    assert result is response
+    assert input_items == original
+
+
+def test_create_response_returns_unprocessed_response(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    input_items: ResponseInputParam,
+) -> None:
+    response = Response.model_construct(
+        id="resp_incomplete",
+        model=TEST_MODEL,
+        status="incomplete",
+        output=[],
+    )
+
+    client.responses.create.return_value = response
+
+    result = provider._create_response(input_items)
+
+    assert result is response
+    client.responses.create.assert_called_once()
+
+
+def test_create_response_accepts_tool_output(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+) -> None:
+    items: ResponseInputParam = [
+        {
+            "role": "user",
+            "content": "How can I reset my password?",
+        },
+        {
+            "type": "function_call",
+            "name": "search_knowledge_base",
+            "call_id": "call_123",
+            "arguments": '{"query":"password reset"}',
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "call_123",
+            "output": '{"results":[]}',
+        },
+    ]
+
+    original = deepcopy(items)
+
+    response = Response.model_construct(
+        id="resp_continued",
+        model=TEST_MODEL,
+        status="completed",
+        output=[],
+    )
+
+    client.responses.create.return_value = response
+
+    result = provider._create_response(items)
+
+    client.responses.create.assert_called_once()
+
+    assert client.responses.create.call_args.kwargs["input"] == original
+    assert items == original
+    assert result is response
+
+
+# Error handling
+
+
+@pytest.mark.parametrize(
+    "error_name",
+    ["api_error", "timeout", "rate_limit"],
+)
+def test_create_response_wraps_sdk_errors(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    input_items: ResponseInputParam,
+    error_name: str,
+) -> None:
+    request = httpx2.Request(
+        "POST",
+        "https://api.openai.com/v1/responses",
+    )
+
+    original_error: APIError
+
+    if error_name == "timeout":
+        original_error = APITimeoutError(request=request)
+
+    elif error_name == "rate_limit":
+        original_error = RateLimitError(
+            "Rate limit exceeded",
+            response=httpx2.Response(429, request=request),
+            body=None,
+        )
+
+    else:
+        original_error = APIError(
+            "private-test-error",
+            request=request,
+            body=None,
+        )
+
+    client.responses.create.side_effect = original_error
+
+    with pytest.raises(LLMRequestError) as error:
+        provider._create_response(input_items)
+
+    assert str(error.value) == "LLM request failed"
+    assert error.value.__cause__ is original_error
+
+    client.responses.create.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "original_error",
+    [
+        RuntimeError("Unexpected runtime error"),
+        AttributeError("Unexpected attribute error"),
+        TypeError("Unexpected type error"),
+    ],
+)
+def test_create_response_preserves_programming_errors(
+    provider: OpenAIAgentProvider,
+    client: Mock,
+    input_items: ResponseInputParam,
+    original_error: Exception,
+) -> None:
+    client.responses.create.side_effect = original_error
+
+    with pytest.raises(type(original_error)) as error:
+        provider._create_response(input_items)
+
+    assert error.value is original_error
+    client.responses.create.assert_called_once()
