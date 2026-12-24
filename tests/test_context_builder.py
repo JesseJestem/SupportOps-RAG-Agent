@@ -1010,3 +1010,55 @@ def test_special_token_like_content(
     assert result.text.endswith(content)
 
     assert_valid_budget(result, 2000)
+
+
+def test_extend_preserves_sources_and_returns_only_new_content(
+    builder: ContextBuilder,
+) -> None:
+    first = make_hit("First document.", chunk_index=0)
+    second = make_hit("Second document.", chunk_index=1)
+    third = make_hit("Third document.", chunk_index=2)
+
+    previous = builder.build([first, second])
+    original = previous.model_copy(deep=True)
+
+    updated = builder.extend(previous, [second, third])
+
+    assert previous == original
+    assert updated.selected_hits == [first, second, third]
+
+    assert builder.get_added_text(previous, updated) == expected_block(
+        third,
+        source_number=3,
+    )
+
+
+def test_extend_respects_shared_token_budget(
+    builder: ContextBuilder,
+) -> None:
+    first = make_hit("First document.", chunk_index=0)
+    second = make_hit("Second document.", chunk_index=1)
+
+    previous = builder.build([first])
+
+    limited_builder = ContextBuilder(
+        encoding_name=ENCODING_NAME,
+        max_tokens=previous.token_count,
+    )
+
+    updated = limited_builder.extend(previous, [second])
+
+    assert updated == previous
+    assert limited_builder.get_added_text(previous, updated) == ""
+
+
+def test_extend_empty_context_returns_entire_added_text(
+    builder: ContextBuilder,
+) -> None:
+    previous = builder.build([])
+    hit = make_hit()
+
+    updated = builder.extend(previous, [hit])
+
+    assert updated.selected_hits == [hit]
+    assert builder.get_added_text(previous, updated) == expected_block(hit)
