@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from supportops.agents.models import AgentFinalAnswer, AgentToolOutput, AgentToolRequest
 from supportops.agents.openai_provider import OpenAIAgentProvider
+from supportops.agents.provider import AgentProvider
 from supportops.llm.exceptions import (
     LLMIncompleteResponseError,
     LLMRefusalError,
@@ -657,7 +658,8 @@ def test_start_returns_final_answer(
         usage=make_agent_usage(),
     )
 
-    step = provider.start(prompt)
+    agent_provider: AgentProvider = provider
+    step = agent_provider.start(prompt)
 
     assert isinstance(step, AgentFinalAnswer)
     assert step.kind == "final_answer"
