@@ -42,3 +42,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+# Mypy configuration
+[tool.mypy]
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src"

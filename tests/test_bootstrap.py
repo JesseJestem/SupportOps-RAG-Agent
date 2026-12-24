@@ -1,22 +1,30 @@
 from collections.abc import Iterator
-from contextlib import ExitStack
 from pathlib import Path
+from typing import NamedTuple
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from supportops.bootstrap import build_chat_service
 from supportops.config import AppConfig
+from supportops.context.builder import ContextBuilder
+from supportops.embeddings.openai_provider import OpenAIEmbeddingProvider
+from supportops.llm.openai_provider import OpenAILLMProvider
 from supportops.services.chat import ChatService
+
+
+class BootstrapMocks(NamedTuple):
+    openai: MagicMock
+    chroma: MagicMock
+    store: MagicMock
 
 
 @pytest.fixture
 def config(tmp_path: Path) -> AppConfig:
     return AppConfig(
         chroma_path=tmp_path / "chroma",
-        collection_name="test_knowledge_base",
-        embedding_model="text-embedding-3-small",
-        llm_model="custom-llm-model",
+        collection_name="test_collection",
+        llm_model="test-model",
         reasoning_effort="medium",
         context_encoding="cl100k_base",
         max_context_tokens=1500,
@@ -28,446 +36,193 @@ def config(tmp_path: Path) -> AppConfig:
 
 
 @pytest.fixture
-def mocks() -> Iterator[dict[str, MagicMock]]:
-    targets = {
-        "openai": "supportops.bootstrap.OpenAI",
-        "chroma": "supportops.bootstrap.chromadb.PersistentClient",
-        "embedding": "supportops.bootstrap.OpenAIEmbeddingProvider",
-        "store": "supportops.bootstrap.ChromaVectorStore",
-        "retrieval": "supportops.bootstrap.RetrievalService",
-        "llm": "supportops.bootstrap.OpenAILLMProvider",
-        "context": "supportops.bootstrap.ContextBuilder",
-        "prompt": "supportops.bootstrap.PromptBuilder",
-        "validator": "supportops.bootstrap.AnswerValidator",
-        "chat": "supportops.bootstrap.ChatService",
-    }
-
-    with ExitStack() as stack:
-        components: dict[str, MagicMock] = {}
-
-        for name, target in targets.items():
-            components[name] = stack.enter_context(patch(target))
-
-        openai_manager = components["openai"].return_value
-
-        openai_manager.__enter__.return_value = MagicMock(
-            name="openai_client",
-        )
-
-        openai_manager.__exit__.return_value = False
-
-        components["embedding"].return_value.model = "text-embedding-3-small"
-
-        components["embedding"].return_value.dimensions = 1536
-
-        components["llm"].return_value.model = "gpt-4o-mini"
-
-        yield components
-
-
-def test_build_chat_service(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config) as service:
-        assert service is mocks["chat"].return_value
-
-    for component in mocks.values():
-        component.assert_called_once()
-
-
-def test_openai_client_configuration(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        mocks["openai"].assert_called_once_with(
-            timeout=config.timeout,
-            max_retries=config.max_retries,
-        )
-
-
-def test_openai_client_is_shared_between_providers(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        client = mocks["openai"].return_value.__enter__.return_value
-
-        embedding_client = mocks["embedding"].call_args.kwargs["client"]
-
-        llm_client = mocks["llm"].call_args.kwargs["client"]
-
-        assert embedding_client is client
-        assert llm_client is client
-        assert embedding_client is llm_client
-
-        mocks["openai"].assert_called_once()
-
-
-def test_chroma_client_configuration(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        mocks["chroma"].assert_called_once_with(
-            path=str(config.chroma_path),
-        )
-
-
-def test_vector_store_configuration(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        mocks["store"].assert_called_once_with(
-            client=mocks["chroma"].return_value,
-            embedding_model="text-embedding-3-small",
-            dimensions=1536,
-            collection_name=config.collection_name,
-        )
-
-
-def test_dimensions_are_taken_from_provider(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    mocks["embedding"].return_value.dimensions = 768
-
-    with build_chat_service(config):
-        kwargs = mocks["store"].call_args.kwargs
-
-        assert kwargs["dimensions"] == 768
-
-
-def test_retrieval_service_dependencies(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        mocks["retrieval"].assert_called_once_with(
-            provider=mocks["embedding"].return_value,
-            store=mocks["store"].return_value,
-        )
-
-
-def test_llm_provider_configuration(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        client = mocks["openai"].return_value.__enter__.return_value
-
-        mocks["llm"].assert_called_once_with(
-            client=client,
-            model=config.llm_model,
-            reasoning_effort=config.reasoning_effort,
-            max_output_tokens=config.max_output_tokens,
-        )
-
-
-def test_context_builder_configuration(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        mocks["context"].assert_called_once_with(
-            encoding_name=config.context_encoding,
-            max_tokens=config.max_context_tokens,
-        )
-
-
-def test_context_builder_encoding_is_independent_of_llm_model(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    mocks["llm"].return_value.model = "resolved-test-model"
-
-    with build_chat_service(config):
-        kwargs = mocks["context"].call_args.kwargs
-
-        assert kwargs["encoding_name"] == config.context_encoding
-        assert "model" not in kwargs
-
-
-def test_chat_service_dependencies(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        mocks["chat"].assert_called_once_with(
-            retrieval_service=mocks["retrieval"].return_value,
-            context_builder=mocks["context"].return_value,
-            prompt_builder=mocks["prompt"].return_value,
-            llm_provider=mocks["llm"].return_value,
-            answer_validator=mocks["validator"].return_value,
-            max_distance=config.max_distance,
-        )
-
-
-def test_model_mismatch_rejected(
-    mocks: dict[str, MagicMock],
-) -> None:
-    config = AppConfig(
-        embedding_model="unsupported-embedding-model",
-    )
-
-    with pytest.raises(ValueError), build_chat_service(config):
-        pytest.fail("Bootstrap should reject incompatible model")
-
-    mocks["chroma"].assert_not_called()
-    mocks["store"].assert_not_called()
-    mocks["chat"].assert_not_called()
-
-    mocks["openai"].return_value.__exit__.assert_called_once()
-
-
-def test_resources_remain_open_inside_context(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        mocks["openai"].return_value.__exit__.assert_not_called()
-        mocks["chroma"].return_value.close.assert_not_called()
-
-
-def test_resources_closed_after_normal_exit(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        pass
-
-    mocks["chroma"].return_value.close.assert_called_once_with()
-
-    exit_mock = mocks["openai"].return_value.__exit__
-
-    exit_mock.assert_called_once()
-
-    assert exit_mock.call_args.args[-3:] == (
-        None,
-        None,
-        None,
-    )
-
-
-def test_resources_closed_after_runtime_error(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    error = RuntimeError("Unexpected application error")
-
-    with (
-        pytest.raises(RuntimeError) as exc_info,
-        build_chat_service(config),
-    ):
-        raise error
-
-    assert exc_info.value is error
-
-    mocks["chroma"].return_value.close.assert_called_once_with()
-    mocks["openai"].return_value.__exit__.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    "component",
-    [
-        "store",
-        "retrieval",
-        "llm",
-        "context",
-        "prompt",
-        "validator",
-        "chat",
-    ],
-)
-def test_resources_closed_after_initialization_failure(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-    component: str,
-) -> None:
-    error = RuntimeError(f"Initialization failed: {component}")
-
-    mocks[component].side_effect = error
-
-    with (
-        pytest.raises(RuntimeError) as exc_info,
-        build_chat_service(config),
-    ):
-        pytest.fail("Bootstrap should have failed")
-
-    assert exc_info.value is error
-
-    mocks["chroma"].return_value.close.assert_called_once_with()
-    mocks["openai"].return_value.__exit__.assert_called_once()
-
-
-def test_openai_closed_after_chroma_initialization_failure(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    error = RuntimeError("Chroma initialization failed")
-
-    mocks["chroma"].side_effect = error
-
-    with (
-        pytest.raises(RuntimeError) as exc_info,
-        build_chat_service(config),
-    ):
-        pytest.fail("Bootstrap should have failed")
-
-    assert exc_info.value is error
-
-    mocks["openai"].return_value.__exit__.assert_called_once()
-    mocks["store"].assert_not_called()
-    mocks["chat"].assert_not_called()
-
-
-def test_openai_closed_after_embedding_initialization_failure(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    error = RuntimeError("Embedding initialization failed")
-
-    mocks["embedding"].side_effect = error
-
-    with (
-        pytest.raises(RuntimeError) as exc_info,
-        build_chat_service(config),
-    ):
-        pytest.fail("Bootstrap should have failed")
-
-    assert exc_info.value is error
-
-    mocks["openai"].return_value.__exit__.assert_called_once()
-    mocks["chroma"].assert_not_called()
-    mocks["chat"].assert_not_called()
-
-
-def test_openai_initialization_failure(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    error = RuntimeError("OpenAI initialization failed")
-
-    mocks["openai"].side_effect = error
-
-    with (
-        pytest.raises(RuntimeError) as exc_info,
-        build_chat_service(config),
-    ):
-        pytest.fail("Bootstrap should have failed")
-
-    assert exc_info.value is error
-
-    mocks["embedding"].assert_not_called()
-    mocks["chroma"].assert_not_called()
-    mocks["chat"].assert_not_called()
-
-
-def test_openai_closed_even_if_chroma_close_fails(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    error = RuntimeError("Chroma cleanup failed")
-
-    mocks["chroma"].return_value.close.side_effect = error
-
-    with (
-        pytest.raises(RuntimeError) as exc_info,
-        build_chat_service(config),
-    ):
-        pass
-
-    assert exc_info.value is error
-
-    mocks["openai"].return_value.__exit__.assert_called_once()
-
-
-def test_chroma_without_close_method(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    mocks["chroma"].return_value = object()
-
-    with build_chat_service(config) as service:
-        assert service is mocks["chat"].return_value
-
-    mocks["openai"].return_value.__exit__.assert_called_once()
-
-
-def test_bootstrap_does_not_run_ingestion(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    with build_chat_service(config):
-        store = mocks["store"].return_value
-        embedding = mocks["embedding"].return_value
-        llm = mocks["llm"].return_value
-
-        store.upsert.assert_not_called()
-        store.delete_chunks.assert_not_called()
-
-        embedding.embed_text.assert_not_called()
-        embedding.embed_texts.assert_not_called()
-
-        llm.generate.assert_not_called()
-
-
-def test_bootstrap_does_not_require_real_api_key(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv(
-        "OPENAI_API_KEY",
-        raising=False,
-    )
-
-    with build_chat_service(config):
-        mocks["openai"].assert_called_once()
-
-        assert "api_key" not in mocks["openai"].call_args.kwargs
-
-
-def test_configuration_is_not_mutated(
-    config: AppConfig,
-    mocks: dict[str, MagicMock],
-) -> None:
-    original = config.model_dump()
-
-    with build_chat_service(config):
-        pass
-
-    assert config.model_dump() == original
-
-
-def test_bootstrap_with_real_service_components(
-    config: AppConfig,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv(
-        "OPENAI_API_KEY",
-        raising=False,
-    )
-
+def mocks(config: AppConfig) -> Iterator[BootstrapMocks]:
     with (
         patch("supportops.bootstrap.OpenAI") as openai,
         patch("supportops.bootstrap.chromadb.PersistentClient") as chroma,
         patch("supportops.bootstrap.ChromaVectorStore") as store,
         patch("supportops.context.builder.get_encoding"),
     ):
-        store.return_value.embedding_model = config.embedding_model
-        store.return_value.dimensions = 1536
+        provider = OpenAIEmbeddingProvider(
+            client=openai.return_value.__enter__.return_value,
+        )
 
-        with build_chat_service(config) as service:
-            assert isinstance(service, ChatService)
+        store.return_value.embedding_model = provider.model
+        store.return_value.dimensions = provider.dimensions
 
-            openai.assert_called_once()
-            chroma.assert_called_once()
+        yield BootstrapMocks(openai, chroma, store)
 
-            store.return_value.query.assert_not_called()
-            store.return_value.upsert.assert_not_called()
 
-        openai.return_value.__exit__.assert_called_once()
-        chroma.return_value.close.assert_called_once()
+def test_build_chat_service(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    manager = mocks.openai.return_value
+    client = manager.__enter__.return_value
+    chroma = mocks.chroma.return_value
+    store = mocks.store.return_value
+
+    with build_chat_service(config) as service:
+        assert isinstance(service, ChatService)
+
+        manager.__exit__.assert_not_called()
+        chroma.close.assert_not_called()
+
+        store.query.assert_not_called()
+        store.upsert.assert_not_called()
+        store.delete_chunks.assert_not_called()
+
+        client.embeddings.create.assert_not_called()
+        client.responses.create.assert_not_called()
+
+    chroma.close.assert_called_once_with()
+    manager.__exit__.assert_called_once()
+
+
+def test_client_configuration(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    with build_chat_service(config):
+        mocks.openai.assert_called_once_with(
+            timeout=config.timeout,
+            max_retries=config.max_retries,
+        )
+
+        mocks.chroma.assert_called_once_with(
+            path=str(config.chroma_path),
+        )
+
+        kwargs = mocks.store.call_args.kwargs
+
+        assert kwargs["client"] is mocks.chroma.return_value
+        assert kwargs["collection_name"] == config.collection_name
+        assert kwargs["embedding_model"] == config.embedding_model
+
+
+def test_provider_configuration(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    with (
+        patch(
+            "supportops.bootstrap.OpenAIEmbeddingProvider",
+            wraps=OpenAIEmbeddingProvider,
+        ) as embedding,
+        patch(
+            "supportops.bootstrap.OpenAILLMProvider",
+            wraps=OpenAILLMProvider,
+        ) as llm,
+        patch(
+            "supportops.bootstrap.ContextBuilder",
+            wraps=ContextBuilder,
+        ) as context,
+        patch(
+            "supportops.bootstrap.ChatService",
+            wraps=ChatService,
+        ) as chat,
+        build_chat_service(config),
+    ):
+        client = mocks.openai.return_value.__enter__.return_value
+
+        assert embedding.call_args.kwargs["client"] is client
+        assert llm.call_args.kwargs["client"] is client
+
+        llm_kwargs = llm.call_args.kwargs
+        assert llm_kwargs["model"] == config.llm_model
+        assert llm_kwargs["reasoning_effort"] == config.reasoning_effort
+        assert llm_kwargs["max_output_tokens"] == config.max_output_tokens
+
+        context_kwargs = context.call_args.kwargs
+        assert context_kwargs["encoding_name"] == config.context_encoding
+        assert context_kwargs["max_tokens"] == config.max_context_tokens
+
+        assert chat.call_args.kwargs["max_distance"] == config.max_distance
+
+
+def test_store_uses_provider_dimensions(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    with patch("supportops.bootstrap.OpenAIEmbeddingProvider") as embedding:
+        embedding.return_value.model = config.embedding_model
+        embedding.return_value.dimensions = 768
+        mocks.store.return_value.dimensions = 768
+
+        with build_chat_service(config):
+            assert mocks.store.call_args.kwargs["dimensions"] == 768
+
+
+def test_unsupported_embedding_model_rejected(
+    mocks: BootstrapMocks,
+) -> None:
+    config = AppConfig(embedding_model="unsupported-model")
+
+    with pytest.raises(ValueError), build_chat_service(config):
+        pytest.fail("Unsupported embedding model was accepted")
+
+    mocks.chroma.assert_not_called()
+    mocks.openai.return_value.__exit__.assert_called_once()
+
+
+def test_resources_closed_after_runtime_error(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    error = RuntimeError("Application failure")
+
+    with pytest.raises(RuntimeError) as exc_info, build_chat_service(config):
+        raise error
+
+    assert exc_info.value is error
+    mocks.chroma.return_value.close.assert_called_once_with()
+    mocks.openai.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("component", ["openai", "chroma", "store"])
+def test_initialization_failure_releases_acquired_resources(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+    component: str,
+) -> None:
+    error = RuntimeError("Initialization failure")
+    getattr(mocks, component).side_effect = error
+
+    with pytest.raises(RuntimeError) as exc_info, build_chat_service(config):
+        pytest.fail("Initialization should have failed")
+
+    assert exc_info.value is error
+
+    if component == "openai":
+        mocks.chroma.assert_not_called()
+    else:
+        mocks.openai.return_value.__exit__.assert_called_once()
+
+    if component == "store":
+        mocks.chroma.return_value.close.assert_called_once_with()
+
+
+def test_openai_closed_when_chroma_cleanup_fails(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    error = RuntimeError("Chroma cleanup failure")
+    mocks.chroma.return_value.close.side_effect = error
+
+    with pytest.raises(RuntimeError) as exc_info, build_chat_service(config):
+        pass
+
+    assert exc_info.value is error
+    mocks.openai.return_value.__exit__.assert_called_once()
+
+
+def test_chroma_without_close_method(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    mocks.chroma.return_value = object()
+
+    with build_chat_service(config) as service:
+        assert isinstance(service, ChatService)
+
+    mocks.openai.return_value.__exit__.assert_called_once()

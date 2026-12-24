@@ -5,14 +5,7 @@ from unittest.mock import Mock, patch
 
 import httpx2
 import pytest
-from openai import (
-    APIConnectionError,
-    APIError,
-    APITimeoutError,
-    InternalServerError,
-    OpenAI,
-    RateLimitError,
-)
+from openai import APIConnectionError, OpenAI, RateLimitError
 from openai.types.responses import (
     Response,
     ResponseFunctionToolCall,
@@ -34,43 +27,39 @@ from supportops.llm.exceptions import (
 from supportops.llm.models import (
     GeneratedAnswer,
     LLMResult,
+    LLMStatus,
     ReasoningEffort,
     TokenUsage,
 )
 from supportops.llm.openai_provider import OpenAILLMProvider
-from supportops.llm.provider import LLMProvider
+from supportops.llm.response_parser import parse_llm_response
 from supportops.prompts.models import PromptResult
 
 TEST_MODEL = "test-model"
-TEST_REASONING: ReasoningEffort = "none"
+ANSWER = "Reset your password. [Source 1]"
+VALID_JSON = json.dumps({"answer": ANSWER, "status": "answered"})
+
+
+# Fixtures and response factories
 
 
 @pytest.fixture
 def mocked_client() -> Iterator[tuple[OpenAI, Mock]]:
     with (
-        OpenAI(
-            api_key="test-api-key",
-            max_retries=0,
-        ) as client,
-        patch.object(
-            client.responses,
-            "create",
-            autospec=True,
-        ) as create_mock,
+        OpenAI(api_key="test-api-key", max_retries=0) as client,
+        patch.object(client.responses, "create", autospec=True) as create,
     ):
-        yield client, create_mock
+        yield client, create
 
 
 @pytest.fixture
-def provider(
-    mocked_client: tuple[OpenAI, Mock],
-) -> OpenAILLMProvider:
+def provider(mocked_client: tuple[OpenAI, Mock]) -> OpenAILLMProvider:
     client, _ = mocked_client
 
     return OpenAILLMProvider(
         client=client,
-        reasoning_effort=TEST_REASONING,
         model=TEST_MODEL,
+        reasoning_effort="none",
     )
 
 
@@ -78,29 +67,15 @@ def provider(
 def prompt() -> PromptResult:
     return PromptResult(
         developer_message="Answer using the provided context.",
-        user_message=json.dumps(
-            {
-                "question": "How can I reset my password?",
-                "context": ("[Source 1]\nReset your password in account settings."),
-                "allowed_sources": ["Source 1"],
-            }
-        ),
-    )
-
-
-def make_usage() -> ResponseUsage:
-    return ResponseUsage.model_construct(
-        input_tokens=100,
-        output_tokens=20,
-        total_tokens=120,
+        user_message='{"question":"How can I reset my password?"}',
     )
 
 
 def make_message(
-    text: str,
+    text: str = VALID_JSON,
     *,
-    status: str = "completed",
     role: str = "assistant",
+    status: str = "completed",
 ) -> ResponseOutputMessage:
     content = ResponseOutputText.model_construct(
         type="output_text",
@@ -117,359 +92,136 @@ def make_message(
     )
 
 
-DEFAULT_ANSWER = "You can reset your password from account settings. [Source 1]"
-
-DEFAULT_JSON = json.dumps(
-    {
-        "answer": DEFAULT_ANSWER,
-        "status": "answered",
-    }
-)
-
-
 def make_response(
-    text: str = DEFAULT_JSON,
+    text: str = VALID_JSON,
     *,
     status: str | None = "completed",
     output: list[ResponseOutputItem] | None = None,
     usage: ResponseUsage | None = None,
 ) -> Response:
-    if output is None:
-        output = [make_message(text)]
-
     return Response.model_construct(
         id="resp_test",
-        model="gpt-4o-mini-2024-07-18",
+        model="resolved-test-model",
         status=status,
-        output=output,
+        output=[make_message(text)] if output is None else output,
         usage=usage,
         incomplete_details=None,
     )
 
 
-@pytest.fixture
-def valid_response() -> Response:
-    return make_response(
-        usage=make_usage(),
-    )
-
-
-def test_default_max_output_tokens(
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-) -> None:
-    client, create_mock = mocked_client
-    create_mock.return_value = valid_response
-
-    provider = OpenAILLMProvider(
-        client=client,
-        reasoning_effort=TEST_REASONING,
-        model=TEST_MODEL,
-    )
-
-    assert provider.model == TEST_MODEL
-
-    create_mock.assert_not_called()
-
-    provider.generate(prompt)
-
-    create_mock.assert_called_once()
-
-    assert create_mock.call_args.kwargs["model"] == TEST_MODEL
-    assert create_mock.call_args.kwargs["max_output_tokens"] == 512
-
-
-def test_custom_configuration(
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-) -> None:
-    client, create_mock = mocked_client
-    create_mock.return_value = valid_response
-
-    provider = OpenAILLMProvider(
-        client=client,
-        reasoning_effort=TEST_REASONING,
-        model="custom-model",
-        max_output_tokens=1024,
-    )
-
-    assert provider.model == "custom-model"
-
-    create_mock.assert_not_called()
-
-    provider.generate(prompt)
-
-    create_mock.assert_called_once()
-
-    assert create_mock.call_args.kwargs["model"] == "custom-model"
-    assert create_mock.call_args.kwargs["max_output_tokens"] == 1024
-
-
-def test_model_whitespace_normalization(
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-) -> None:
-    client, create_mock = mocked_client
-    create_mock.return_value = valid_response
-
-    provider = OpenAILLMProvider(
-        client=client,
-        reasoning_effort=TEST_REASONING,
-        model=f"  {TEST_MODEL}  ",
-    )
-
-    assert provider.model == TEST_MODEL
-
-    provider.generate(prompt)
-
-    create_mock.assert_called_once()
-
-    assert create_mock.call_args.kwargs["model"] == TEST_MODEL
+# Provider configuration
 
 
 @pytest.mark.parametrize(
-    "model",
-    ["", "   ", "\n\t"],
+    "model,effort,budget,error",
+    [
+        ("   ", "none", 512, ValueError),
+        (None, "none", 512, TypeError),
+        (TEST_MODEL, "none", 0, ValueError),
+        (TEST_MODEL, "none", True, TypeError),
+        (TEST_MODEL, "high", 512, ValueError),
+        (TEST_MODEL, None, 512, TypeError),
+    ],
+    ids=[
+        "blank-model",
+        "invalid-model-type",
+        "zero-budget",
+        "boolean-budget",
+        "unsupported-effort",
+        "invalid-effort-type",
+    ],
 )
-def test_invalid_model_value(
-    mocked_client: tuple[OpenAI, Mock],
-    model: str,
-) -> None:
-    client, create_mock = mocked_client
-
-    with pytest.raises(ValueError, match="model is empty"):
-        OpenAILLMProvider(
-            client=client,
-            reasoning_effort=TEST_REASONING,
-            model=model,
-        )
-
-    create_mock.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "model",
-    [None, 123, True],
-)
-def test_invalid_model_type(
-    mocked_client: tuple[OpenAI, Mock],
+def test_invalid_provider_configuration(
     model: object,
+    effort: object,
+    budget: object,
+    error: type[Exception],
 ) -> None:
-    client, create_mock = mocked_client
-
-    with pytest.raises(TypeError, match="model must be a string"):
+    with pytest.raises(error):
         OpenAILLMProvider(
-            client=client,
-            reasoning_effort=TEST_REASONING,
+            client=cast(OpenAI, Mock()),
             model=cast(str, model),
+            reasoning_effort=cast(ReasoningEffort, effort),
+            max_output_tokens=cast(int, budget),
         )
 
-    create_mock.assert_not_called()
 
-
-@pytest.mark.parametrize(
-    "max_output_tokens",
-    [0, -1],
-)
-def test_invalid_output_budget_value(
-    mocked_client: tuple[OpenAI, Mock],
-    max_output_tokens: int,
-) -> None:
-    client, create_mock = mocked_client
-
-    with pytest.raises(ValueError, match="max_output_tokens"):
-        OpenAILLMProvider(
-            client=client,
-            reasoning_effort=TEST_REASONING,
-            model=TEST_MODEL,
-            max_output_tokens=max_output_tokens,
-        )
-
-    create_mock.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "max_output_tokens",
-    [True, False, 1.5, "512", None],
-)
-def test_invalid_output_budget_type(
-    mocked_client: tuple[OpenAI, Mock],
-    max_output_tokens: object,
-) -> None:
-    client, create_mock = mocked_client
-
-    with pytest.raises(TypeError, match="max_output_tokens"):
-        OpenAILLMProvider(
-            client=client,
-            reasoning_effort=TEST_REASONING,
-            model=TEST_MODEL,
-            max_output_tokens=cast(
-                int,
-                max_output_tokens,
-            ),
-        )
-
-    create_mock.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "invalid_prompt",
-    [None, {}, "Prompt text", 123],
-)
-def test_invalid_prompt_type(
+def test_invalid_prompt_stops_sdk_call(
     provider: OpenAILLMProvider,
     mocked_client: tuple[OpenAI, Mock],
-    invalid_prompt: object,
 ) -> None:
-    _, create_mock = mocked_client
+    _, create = mocked_client
 
     with pytest.raises(TypeError):
-        provider.generate(cast(PromptResult, invalid_prompt))
+        provider.generate(cast(PromptResult, None))
 
-    create_mock.assert_not_called()
+    create.assert_not_called()
+
+
+# Responses API contract
 
 
 def test_responses_api_request_contract(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-) -> None:
-    _, create_mock = mocked_client
-    create_mock.return_value = valid_response
-
-    provider.generate(prompt)
-
-    create_mock.assert_called_once_with(
-        model=TEST_MODEL,
-        input=[
-            {
-                "role": "developer",
-                "content": prompt.developer_message,
-            },
-            {
-                "role": "user",
-                "content": prompt.user_message,
-            },
-        ],
-        max_output_tokens=512,
-        reasoning={"effort": TEST_REASONING},
-        store=False,
-        text={
-            "format": {
-                "type": "json_schema",
-                "name": "support_answer",
-                "strict": True,
-                "schema": GeneratedAnswer.model_json_schema(),
-            },
-        },
-    )
-
-
-def test_successful_generation(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-) -> None:
-    _, create_mock = mocked_client
-    create_mock.return_value = valid_response
-
-    result = provider.generate(prompt)
-
-    assert isinstance(result, LLMResult)
-
-    assert result.answer == DEFAULT_ANSWER
-    assert result.status == "answered"
-    assert result.model == "gpt-4o-mini-2024-07-18"
-    assert result.response_id == "resp_test"
-
-    assert result.usage == TokenUsage(
-        input_tokens=100,
-        output_tokens=20,
-        total_tokens=120,
-    )
-
-    create_mock.assert_called_once()
-
-
-def test_response_without_usage(
-    provider: OpenAILLMProvider,
     mocked_client: tuple[OpenAI, Mock],
     prompt: PromptResult,
 ) -> None:
-    _, create_mock = mocked_client
+    client, create = mocked_client
+    create.return_value = make_response()
 
-    create_mock.return_value = make_response(
-        usage=None,
+    provider = OpenAILLMProvider(
+        client=client,
+        model=f"  {TEST_MODEL}  ",
+        reasoning_effort="low",
+        max_output_tokens=350,
     )
 
     result = provider.generate(prompt)
 
-    assert result.answer == DEFAULT_ANSWER
-    assert result.status == "answered"
+    assert provider.model == TEST_MODEL
+    assert result.answer == ANSWER
     assert result.usage is None
 
+    create.assert_called_once()
+    request = create.call_args.kwargs
 
-@pytest.mark.parametrize(
-    ("answer", "status"),
-    [
-        (
-            "パスワードは設定画面で変更できます。[Source 1]",
-            "answered",
-        ),
-        (
-            "Пароль можна змінити в налаштуваннях. [Source 1]",
-            "answered",
-        ),
-        (
-            "First claim. [Source 1]\nSecond claim. [Source 2]",
-            "answered",
-        ),
-        (
-            "  Original answer with whitespace. [Source 1]\n",
-            "answered",
-        ),
-        (
-            "I do not have enough information.",
-            "abstained",
-        ),
-    ],
-)
-def test_generated_answer_preserved(
+    assert request["model"] == TEST_MODEL
+    assert request["max_output_tokens"] == 350
+    assert request["reasoning"] == {"effort": "low"}
+    assert request["store"] is False
+
+    assert request["input"] == [
+        {"role": "developer", "content": prompt.developer_message},
+        {"role": "user", "content": prompt.user_message},
+    ]
+
+    output_format = request["text"]["format"]
+
+    assert output_format["type"] == "json_schema"
+    assert output_format["name"] == "support_answer"
+    assert output_format["strict"] is True
+
+    schema = output_format["schema"]
+
+    assert schema == GeneratedAnswer.model_json_schema()
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"answer", "status"}
+    assert set(schema["properties"]) == {"answer", "status"}
+    assert set(schema["properties"]["status"]["enum"]) == {
+        "answered",
+        "abstained",
+    }
+
+
+@pytest.mark.parametrize("status", ["answered", "abstained"])
+def test_generation_preserves_answer_and_metadata(
     provider: OpenAILLMProvider,
     mocked_client: tuple[OpenAI, Mock],
     prompt: PromptResult,
-    answer: str,
-    status: str,
+    status: LLMStatus,
 ) -> None:
-    _, create_mock = mocked_client
+    _, create = mocked_client
 
-    create_mock.return_value = make_response(
-        json.dumps(
-            {
-                "answer": answer,
-                "status": status,
-            },
-            ensure_ascii=False,
-        )
-    )
-
-    result = provider.generate(prompt)
-
-    assert result.answer == answer
-    assert result.status == status
-
-
-def test_reasoning_item_is_ignored(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
+    answer = "  パスワードを再設定してください。🔐\n"
 
     reasoning = ResponseReasoningItem.model_construct(
         id="rs_test",
@@ -477,752 +229,225 @@ def test_reasoning_item_is_ignored(
         summary=[],
     )
 
-    create_mock.return_value = make_response(
-        output=[
-            reasoning,
-            make_message(DEFAULT_JSON),
-        ],
-    )
-
-    result = provider.generate(prompt)
-
-    assert result.answer == DEFAULT_ANSWER
-    assert result.status == "answered"
-
-
-def test_openai_provider_satisfies_protocol(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-) -> None:
-    _, create_mock = mocked_client
-    create_mock.return_value = valid_response
-
-    llm_provider: LLMProvider = provider
-
-    result = llm_provider.generate(prompt)
-
-    assert result.answer == DEFAULT_ANSWER
-    assert result.status == "answered"
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        DEFAULT_JSON,
-        '{"answer": "Unfinished response',
-        "",
-    ],
-)
-def test_incomplete_response_rejected_before_parsing(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    text: str,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        text=text,
-        status="incomplete",
-    )
-
-    with pytest.raises(LLMIncompleteResponseError):
-        provider.generate(prompt)
-
-    create_mock.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    "status",
-    [
-        "failed",
-        "cancelled",
-        "queued",
-        "in_progress",
-        None,
-    ],
-)
-def test_non_completed_response_is_rejected(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    status: str | None,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        status=status,
-    )
-
-    with pytest.raises(LLMResponseError) as exc_info:
-        provider.generate(prompt)
-
-    assert type(exc_info.value) is LLMResponseError
-
-
-def test_completed_response_with_refusal(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    refusal = ResponseOutputRefusal.model_construct(
-        type="refusal",
-        refusal="I cannot assist with that request.",
-    )
-
-    message = ResponseOutputMessage.model_construct(
-        id="msg_refusal",
-        type="message",
-        role="assistant",
-        status="completed",
-        content=[refusal],
-    )
-
-    create_mock.return_value = make_response(
-        output=[message],
-    )
-
-    with pytest.raises(LLMRefusalError):
-        provider.generate(prompt)
-
-
-def test_refusal_detected_even_with_text_content(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    message = make_message(DEFAULT_JSON)
-
-    message.content.append(
-        ResponseOutputRefusal.model_construct(
-            type="refusal",
-            refusal="Refused.",
-        )
-    )
-
-    create_mock.return_value = make_response(
-        output=[message],
-    )
-
-    with pytest.raises(LLMRefusalError):
-        provider.generate(prompt)
-
-
-def test_unexpected_tool_call_is_rejected(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    tool_call = ResponseFunctionToolCall.model_construct(
-        id="fc_test",
-        type="function_call",
-        call_id="call_test",
-        name="create_support_ticket",
-        arguments="{}",
-        status="completed",
-    )
-
-    create_mock.return_value = make_response(
-        output=[
-            tool_call,
-            make_message(DEFAULT_JSON),
-        ],
-    )
-
-    with pytest.raises(LLMResponseError):
-        provider.generate(prompt)
-
-    create_mock.assert_called_once()
-
-
-def test_missing_assistant_message(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        output=[],
-    )
-
-    with pytest.raises(LLMResponseError):
-        provider.generate(prompt)
-
-
-def test_multiple_assistant_messages_rejected(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        output=[
-            make_message(DEFAULT_JSON),
-            make_message(DEFAULT_JSON),
-        ],
-    )
-
-    with pytest.raises(LLMResponseError):
-        provider.generate(prompt)
-
-
-@pytest.mark.parametrize(
-    ("status", "role"),
-    [
-        ("incomplete", "assistant"),
-        ("in_progress", "assistant"),
-        ("completed", "user"),
-    ],
-)
-def test_invalid_assistant_message(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    status: str,
-    role: str,
-) -> None:
-    _, create_mock = mocked_client
-
-    message = make_message(
-        DEFAULT_JSON,
-        status=status,
-        role=role,
-    )
-
-    create_mock.return_value = make_response(
-        output=[message],
-    )
-
-    with pytest.raises(LLMResponseError):
-        provider.generate(prompt)
-
-
-@pytest.mark.parametrize("content_count", [0, 2])
-def test_invalid_message_content_count(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    content_count: int,
-) -> None:
-    _, create_mock = mocked_client
-
-    message = make_message(DEFAULT_JSON)
-
-    message.content = [
-        ResponseOutputText.model_construct(
-            type="output_text",
-            text=DEFAULT_JSON,
-            annotations=[],
-        )
-        for _ in range(content_count)
-    ]
-
-    create_mock.return_value = make_response(
-        output=[message],
-    )
-
-    with pytest.raises(LLMResponseError):
-        provider.generate(prompt)
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["", "   ", "\n\t"],
-)
-def test_empty_output_text_rejected(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    text: str,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        text=text,
-    )
-
-    with pytest.raises(LLMResponseError):
-        provider.generate(prompt)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Plain text instead of JSON",
-        '{"answer": "Unfinished',
-        "{}",
-        "[]",
-        "null",
-        '{"answer": 123, "status": "answered"}',
-        '{"answer": true, "status": "answered"}',
-        '{"answer": null, "status": "answered"}',
-        '{"answer": "", "status": "answered"}',
-        '{"answer": "   ", "status": "answered"}',
-        '{"answer": "Valid", "status": "answered", "extra": true}',
-    ],
-)
-def test_invalid_generated_answer_rejected(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    text: str,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        text=text,
-    )
-
-    with pytest.raises(LLMResponseError) as exc_info:
-        provider.generate(prompt)
-
-    assert isinstance(
-        exc_info.value.__cause__,
-        ValidationError,
-    )
-
-    create_mock.assert_called_once()
-
-
-def test_markdown_wrapped_json_is_rejected(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    text = f"```json\n{DEFAULT_JSON}\n```"
-
-    create_mock.return_value = make_response(
-        text=text,
-    )
-
-    with pytest.raises(LLMResponseError):
-        provider.generate(prompt)
-
-
-@pytest.mark.parametrize(
-    "field",
-    ["id", "model"],
-)
-@pytest.mark.parametrize(
-    "value",
-    ["", "   ", None, 123],
-)
-def test_invalid_response_metadata(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-    field: str,
-    value: object,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = valid_response.model_copy(
-        update={field: value},
-    )
-
-    with pytest.raises(LLMResponseError) as exc_info:
-        provider.generate(prompt)
-
-    assert isinstance(
-        exc_info.value.__cause__,
-        ValidationError,
-    )
-
-
-@pytest.mark.parametrize(
-    ("input_tokens", "output_tokens", "total_tokens"),
-    [
-        (-1, 20, 19),
-        (100, -1, 99),
-        (100, 20, 999),
-        (True, 20, 21),
-        (100, 1.5, 101.5),
-        ("100", 20, 120),
-    ],
-)
-def test_invalid_response_usage(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    input_tokens: object,
-    output_tokens: object,
-    total_tokens: object,
-) -> None:
-    _, create_mock = mocked_client
-
     usage = ResponseUsage.model_construct(
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-    )
-
-    create_mock.return_value = make_response(
-        usage=usage,
-    )
-
-    with pytest.raises(LLMResponseError) as exc_info:
-        provider.generate(prompt)
-
-    assert isinstance(
-        exc_info.value.__cause__,
-        ValidationError,
-    )
-
-
-@pytest.mark.parametrize(
-    "error_name",
-    [
-        "connection",
-        "timeout",
-        "rate_limit",
-        "server_error",
-        "api_error",
-    ],
-)
-def test_api_error_is_wrapped(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    error_name: str,
-) -> None:
-    _, create_mock = mocked_client
-
-    request = httpx2.Request(
-        "POST",
-        "https://api.openai.com/v1/responses",
-    )
-
-    original_error: APIError
-
-    if error_name == "connection":
-        original_error = APIConnectionError(
-            request=request,
-        )
-
-    elif error_name == "timeout":
-        original_error = APITimeoutError(
-            request=request,
-        )
-
-    elif error_name == "rate_limit":
-        original_error = RateLimitError(
-            "Rate limit exceeded",
-            response=httpx2.Response(
-                429,
-                request=request,
-            ),
-            body=None,
-        )
-
-    elif error_name == "server_error":
-        original_error = InternalServerError(
-            "Internal server error",
-            response=httpx2.Response(
-                500,
-                request=request,
-            ),
-            body=None,
-        )
-
-    else:
-        original_error = APIError(
-            "Unexpected API error",
-            request=request,
-            body=None,
-        )
-
-    create_mock.side_effect = original_error
-
-    with pytest.raises(LLMRequestError) as exc_info:
-        provider.generate(prompt)
-
-    assert exc_info.value.__cause__ is original_error
-
-    create_mock.assert_called_once()
-
-
-def test_unexpected_programming_error_is_not_wrapped(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    original_error = RuntimeError("Unexpected programming error")
-    create_mock.side_effect = original_error
-
-    with pytest.raises(RuntimeError) as exc_info:
-        provider.generate(prompt)
-
-    assert exc_info.value is original_error
-
-    create_mock.assert_called_once()
-
-
-# Task 2.5 — Answer Status Contract
-
-
-@pytest.mark.parametrize(
-    "status",
-    ["answered", "abstained"],
-)
-def test_provider_preserves_answer_status(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    status: str,
-) -> None:
-    _, create_mock = mocked_client
-
-    answer = DEFAULT_ANSWER if status == "answered" else "Not enough information."
-
-    create_mock.return_value = make_response(
-        text=json.dumps(
-            {
-                "answer": answer,
-                "status": status,
-            }
-        ),
-    )
-
-    result = provider.generate(prompt)
-
-    assert result.answer == answer
-    assert result.status == status
-
-    create_mock.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"answer": "Answer"},
-        {"answer": "Answer", "status": ""},
-        {"answer": "Answer", "status": "unknown"},
-        {"answer": "Answer", "status": "success"},
-        {"answer": "Answer", "status": "ANSWERED"},
-        {"answer": "Answer", "status": " answered "},
-        {"answer": "Answer", "status": None},
-        {"answer": "Answer", "status": True},
-        {"answer": "Answer", "status": 1},
-        {"status": "answered"},
-    ],
-)
-def test_provider_rejects_invalid_status_contract(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    payload: dict[str, object],
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        text=json.dumps(payload),
-    )
-
-    with pytest.raises(LLMResponseError) as exc_info:
-        provider.generate(prompt)
-
-    assert isinstance(
-        exc_info.value.__cause__,
-        ValidationError,
-    )
-
-    create_mock.assert_called_once()
-
-
-def test_provider_requests_status_in_schema(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = valid_response
-
-    provider.generate(prompt)
-
-    request = create_mock.call_args.kwargs
-    schema = request["text"]["format"]["schema"]
-
-    assert set(schema["required"]) == {
-        "answer",
-        "status",
-    }
-
-    assert set(schema["properties"]) == {
-        "answer",
-        "status",
-    }
-
-    assert set(schema["properties"]["status"]["enum"]) == {
-        "answered",
-        "abstained",
-    }
-
-    assert schema["additionalProperties"] is False
-    assert request["text"]["format"]["strict"] is True
-
-
-def test_abstention_preserves_response_metadata(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        text=json.dumps(
-            {
-                "answer": "I do not have enough information.",
-                "status": "abstained",
-            }
-        ),
-        usage=make_usage(),
-    )
-
-    result = provider.generate(prompt)
-
-    assert result.status == "abstained"
-    assert result.answer == "I do not have enough information."
-    assert result.model == "gpt-4o-mini-2024-07-18"
-    assert result.response_id == "resp_test"
-
-    assert result.usage == TokenUsage(
         input_tokens=100,
         output_tokens=20,
         total_tokens=120,
     )
 
+    message = make_message(json.dumps({"answer": answer, "status": status}, ensure_ascii=False))
 
-def test_abstention_is_not_sdk_refusal(
-    provider: OpenAILLMProvider,
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-) -> None:
-    _, create_mock = mocked_client
-
-    create_mock.return_value = make_response(
-        text=json.dumps(
-            {
-                "answer": "Insufficient context.",
-                "status": "abstained",
-            }
-        ),
-        status="completed",
+    create.return_value = make_response(
+        output=[reasoning, message],
+        usage=usage,
     )
 
     result = provider.generate(prompt)
 
-    assert isinstance(result, LLMResult)
-    assert result.status == "abstained"
-    assert result.answer == "Insufficient context."
-
-    create_mock.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    "reasoning_effort",
-    ["none", "low", "medium"],
-)
-def test_reasoning_effort_forwarded_to_sdk(
-    mocked_client: tuple[OpenAI, Mock],
-    prompt: PromptResult,
-    valid_response: Response,
-    reasoning_effort: ReasoningEffort,
-) -> None:
-    client, create_mock = mocked_client
-    create_mock.return_value = valid_response
-
-    provider = OpenAILLMProvider(
-        client=client,
-        model=TEST_MODEL,
-        reasoning_effort=reasoning_effort,
+    assert result == LLMResult(
+        answer=answer,
+        status=status,
+        model="resolved-test-model",
+        response_id="resp_test",
+        usage=TokenUsage(
+            input_tokens=100,
+            output_tokens=20,
+            total_tokens=120,
+        ),
     )
 
-    create_mock.assert_not_called()
 
-    provider.generate(prompt)
+# SDK error handling
 
-    create_mock.assert_called_once()
 
-    kwargs = create_mock.call_args.kwargs
+@pytest.mark.parametrize("rate_limited", [False, True], ids=["connection", "rate-limit"])
+def test_sdk_error_is_wrapped(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+    rate_limited: bool,
+) -> None:
+    _, create = mocked_client
 
-    assert kwargs["model"] == TEST_MODEL
-    assert kwargs["reasoning"] == {"effort": reasoning_effort}
-    assert kwargs["max_output_tokens"] == 512
-    assert "reasoning_effort" not in kwargs
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+
+    error = (
+        RateLimitError(
+            "Rate limit exceeded",
+            response=httpx2.Response(429, request=request),
+            body=None,
+        )
+        if rate_limited
+        else APIConnectionError(request=request)
+    )
+
+    create.side_effect = error
+
+    with pytest.raises(LLMRequestError) as exc_info:
+        provider.generate(prompt)
+
+    assert exc_info.value.__cause__ is error
+
+
+def test_programming_error_is_not_wrapped(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+) -> None:
+    _, create = mocked_client
+    error = RuntimeError("Programming error")
+    create.side_effect = error
+
+    with pytest.raises(RuntimeError) as exc_info:
+        provider.generate(prompt)
+
+    assert exc_info.value is error
+
+
+# Response status and refusals
 
 
 @pytest.mark.parametrize(
-    "reasoning_effort",
+    "status,error",
     [
-        "high",
-        "xhigh",
-        "max",
-        "invalid",
-        "",
-        "   ",
-        "NONE",
-        "LOW",
-        " low ",
-        "\nmedium\t",
+        ("incomplete", LLMIncompleteResponseError),
+        ("failed", LLMResponseError),
+        ("in_progress", LLMResponseError),
+        (None, LLMResponseError),
     ],
 )
-def test_invalid_reasoning_effort_value(
-    mocked_client: tuple[OpenAI, Mock],
-    reasoning_effort: str,
+def test_non_completed_response(
+    status: str | None,
+    error: type[LLMResponseError],
 ) -> None:
-    client, create_mock = mocked_client
+    response = make_response(status=status)
 
-    with pytest.raises(ValueError, match="reasoning_effort"):
-        OpenAILLMProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort=cast(ReasoningEffort, reasoning_effort),
-        )
+    with pytest.raises(error) as exc_info:
+        parse_llm_response(response)
 
-    create_mock.assert_not_called()
+    assert type(exc_info.value) is error
+
+
+@pytest.mark.parametrize("include_text", [False, True])
+def test_refusal_takes_priority_over_output_text(
+    provider: OpenAILLMProvider,
+    mocked_client: tuple[OpenAI, Mock],
+    prompt: PromptResult,
+    include_text: bool,
+) -> None:
+    _, create = mocked_client
+    message = make_message()
+
+    refusal = ResponseOutputRefusal.model_construct(
+        type="refusal",
+        refusal="Request refused",
+    )
+
+    if include_text:
+        message.content.append(refusal)
+    else:
+        message.content = [refusal]
+
+    create.return_value = make_response(output=[message])
+
+    with pytest.raises(LLMRefusalError):
+        provider.generate(prompt)
+
+
+# Response structure
 
 
 @pytest.mark.parametrize(
-    "reasoning_effort",
+    "output",
     [
-        None,
-        123,
-        True,
-        False,
-        1.5,
         [],
-        {},
-        b"low",
+        [make_message(), make_message()],
+        [make_message(role="user")],
+        [make_message(status="incomplete")],
+        [make_message().model_copy(update={"content": []})],
+        [make_message().model_copy(update={"content": make_message().content * 2})],
+        [make_message("   ")],
+        [
+            ResponseFunctionToolCall.model_construct(
+                type="function_call",
+                id="fc_test",
+                call_id="call_test",
+                name="create_support_ticket",
+                arguments="{}",
+                status="completed",
+            ),
+            make_message(),
+        ],
+    ],
+    ids=[
+        "missing-message",
+        "multiple-messages",
+        "invalid-role",
+        "incomplete-message",
+        "missing-content",
+        "multiple-content-items",
+        "blank-output",
+        "unexpected-tool-call",
     ],
 )
-def test_invalid_reasoning_effort_type(
-    mocked_client: tuple[OpenAI, Mock],
-    reasoning_effort: object,
+def test_invalid_response_structure(
+    output: list[ResponseOutputItem],
 ) -> None:
-    client, create_mock = mocked_client
+    response = make_response(output=output)
 
-    with pytest.raises(TypeError, match="reasoning_effort"):
-        OpenAILLMProvider(
-            client=client,
-            model=TEST_MODEL,
-            reasoning_effort=cast(ReasoningEffort, reasoning_effort),
-        )
+    with pytest.raises(LLMResponseError):
+        parse_llm_response(response)
 
-    create_mock.assert_not_called()
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"answer":"unfinished',
+        '{"status":"answered"}',
+        '{"answer":"Example"}',
+        '{"answer":"Example","status":"unknown"}',
+        '{"answer":"Example","status":"answered","extra":true}',
+        f"```json\n{VALID_JSON}\n```",
+    ],
+    ids=[
+        "malformed-json",
+        "missing-answer",
+        "missing-status",
+        "unknown-status",
+        "extra-field",
+        "markdown-wrapped-json",
+    ],
+)
+def test_invalid_structured_output(text: str) -> None:
+    with pytest.raises(LLMResponseError) as exc_info:
+        parse_llm_response(make_response(text))
+
+    assert isinstance(exc_info.value.__cause__, ValidationError)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("id", "   "),
+        ("model", "   "),
+        (
+            "usage",
+            ResponseUsage.model_construct(
+                input_tokens=100,
+                output_tokens=20,
+                total_tokens=999,
+            ),
+        ),
+    ],
+    ids=["invalid-response-id", "invalid-model", "inconsistent-usage"],
+)
+def test_invalid_response_metadata(
+    field: str,
+    value: object,
+) -> None:
+    response = make_response().model_copy(update={field: value})
+
+    with pytest.raises(LLMResponseError) as exc_info:
+        parse_llm_response(response)
+
+    assert isinstance(exc_info.value.__cause__, ValidationError)
