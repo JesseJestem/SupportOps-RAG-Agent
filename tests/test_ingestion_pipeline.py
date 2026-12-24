@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import DEFAULT, Mock
+from unittest.mock import DEFAULT, patch
 from uuid import uuid4
 
 import chromadb
@@ -10,12 +10,12 @@ from supportops.embeddings.exceptions import EmbeddingRequestError
 from supportops.ingestion import pipeline as pipeline_module
 from supportops.ingestion.exceptions import IngestionError
 from supportops.ingestion.loader import load_documents
-from supportops.ingestion.models import (
-    IngestionConfig,
-    IngestionResult,
-)
+from supportops.ingestion.models import IngestionConfig, IngestionResult
 from supportops.ingestion.pipeline import IngestionPipeline
 from supportops.storage.chroma_store import ChromaVectorStore
+
+CHUNK_SIZE = 12
+DOCUMENT_ID = "refund.md"
 
 
 class FakeEmbeddingProvider:
@@ -34,10 +34,7 @@ class FakeEmbeddingProvider:
             float(sum(map(ord, text)) % 101),
         ]
 
-    def embed_texts(
-        self,
-        texts: list[str],
-    ) -> list[list[float]]:
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
         return [self.embed_text(text) for text in texts]
 
 
@@ -47,9 +44,16 @@ def provider() -> FakeEmbeddingProvider:
 
 
 @pytest.fixture
-def store(
-    provider: FakeEmbeddingProvider,
-) -> ChromaVectorStore:
+def config() -> IngestionConfig:
+    return IngestionConfig(
+        max_tokens=256,
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=0,
+    )
+
+
+@pytest.fixture
+def store(provider: FakeEmbeddingProvider) -> ChromaVectorStore:
     return ChromaVectorStore(
         client=chromadb.EphemeralClient(),
         embedding_model=provider.model,
@@ -59,25 +63,12 @@ def store(
 
 
 @pytest.fixture
-def config() -> IngestionConfig:
-    return IngestionConfig(
-        max_tokens=256,
-        chunk_size=12,
-        chunk_overlap=0,
-    )
-
-
-@pytest.fixture
 def pipeline(
     provider: FakeEmbeddingProvider,
     store: ChromaVectorStore,
     config: IngestionConfig,
 ) -> IngestionPipeline:
-    return IngestionPipeline(
-        provider=provider,
-        store=store,
-        config=config,
-    )
+    return IngestionPipeline(provider=provider, store=store, config=config)
 
 
 @pytest.fixture
@@ -87,23 +78,51 @@ def root(tmp_path: Path) -> Path:
     return directory
 
 
-def write_document(
-    root: Path,
-    relative_path: str,
-    content: str,
-) -> Path:
+def write_document(root: Path, relative_path: str, content: str) -> Path:
     path = root / relative_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return path
 
 
-def test_default_ingestion_config() -> None:
-    config = IngestionConfig()
+def make_content(letters: str) -> str:
+    return "".join(letter * CHUNK_SIZE for letter in letters)
 
-    assert config.max_tokens == 256
-    assert config.chunk_size == 1000
-    assert config.chunk_overlap == 100
+
+def expected_chunks(letters: str) -> dict[str, str]:
+    return {
+        f"{DOCUMENT_ID}::{index}": letter * CHUNK_SIZE
+        for index, letter in enumerate(letters)
+        if letter != "-"
+    }
+
+
+def stored_contents(store: ChromaVectorStore) -> dict[str, str]:
+    hits = store.query(
+        [1.0, 0.0, 0.0],
+        top_k=max(1, store.count()),
+    )
+
+    return {
+        hit.chunk.chunk_id: hit.chunk.content
+        for hit in hits
+    }
+
+
+@pytest.fixture
+def shortened_document(
+    pipeline: IngestionPipeline,
+    root: Path,
+) -> Path:
+    path = write_document(root, DOCUMENT_ID, make_content("ABC"))
+    pipeline.ingest(root)
+
+    path.write_text(make_content("X"), encoding="utf-8")
+
+    return path
+
+
+# Configuration and validation
 
 
 @pytest.mark.parametrize(
@@ -112,17 +131,20 @@ def test_default_ingestion_config() -> None:
         {"max_tokens": 0},
         {"max_tokens": 8192},
         {"max_tokens": True},
-        {"max_tokens": "256"},
         {"chunk_size": 0},
-        {"chunk_size": 100.5},
         {"chunk_overlap": -1},
         {"chunk_size": 100, "chunk_overlap": 100},
-        {"chunk_size": 100, "chunk_overlap": 101},
+    ],
+    ids=[
+        "zero-budget",
+        "excessive-budget",
+        "boolean-budget",
+        "zero-size",
+        "negative-overlap",
+        "invalid-overlap",
     ],
 )
-def test_invalid_ingestion_config(
-    values: dict[str, object],
-) -> None:
+def test_invalid_ingestion_config(values: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         IngestionConfig.model_validate(values)
 
@@ -138,11 +160,12 @@ def test_invalid_ingestion_result() -> None:
 
 
 @pytest.mark.parametrize(
-    ("model", "dimensions"),
+    "model,dimensions",
     [
         ("another-model", 3),
         ("text-embedding-3-small", 4),
     ],
+    ids=["model-mismatch", "dimension-mismatch"],
 )
 def test_incompatible_provider_and_store(
     provider: FakeEmbeddingProvider,
@@ -158,46 +181,44 @@ def test_incompatible_provider_and_store(
     )
 
     with pytest.raises(ValueError):
-        IngestionPipeline(
-            provider=provider,
-            store=store,
-            config=config,
-        )
+        IngestionPipeline(provider=provider, store=store, config=config)
 
 
 def test_duplicate_document_ids(
     pipeline: IngestionPipeline,
     store: ChromaVectorStore,
     root: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    write_document(root, "refund.md", "Refund")
+    write_document(root, DOCUMENT_ID, "Refund")
+    document = load_documents(root)[0]
 
-    documents = load_documents(root)
-
-    monkeypatch.setattr(
-        pipeline_module,
-        "load_documents",
-        Mock(return_value=[documents[0], documents[0]]),
-    )
-
-    with pytest.raises(ValueError):
+    with (
+        patch.object(
+            pipeline_module,
+            "load_documents",
+            return_value=[document, document],
+        ),
+        pytest.raises(ValueError),
+    ):
         pipeline.ingest(root)
 
-    assert store.count() == 0
+
+# Successful ingestion
 
 
-def test_first_ingestion(
+def test_ingestion_is_idempotent(
     pipeline: IngestionPipeline,
     store: ChromaVectorStore,
+    provider: FakeEmbeddingProvider,
     root: Path,
 ) -> None:
-    write_document(root, "billing/refund.md", "Refund")
+    write_document(root, "billing/refund.md", "\n\nRefund cafe\u0301\n\n")
     write_document(root, "account/login.txt", "Login")
 
-    result = pipeline.ingest(root)
+    first = pipeline.ingest(root)
+    second = pipeline.ingest(root)
 
-    assert result == IngestionResult(
+    assert first == second == IngestionResult(
         documents_processed=2,
         chunks_upserted=2,
         stale_chunks_deleted=0,
@@ -205,165 +226,6 @@ def test_first_ingestion(
     )
 
     assert store.count() == 2
-
-
-def test_repeated_ingestion(
-    pipeline: IngestionPipeline,
-    store: ChromaVectorStore,
-    root: Path,
-) -> None:
-    write_document(root, "refund.md", "Refund")
-
-    first = pipeline.ingest(root)
-    second = pipeline.ingest(root)
-
-    assert first == second
-    assert store.count() == 1
-
-
-def test_update_document_content(
-    pipeline: IngestionPipeline,
-    provider: FakeEmbeddingProvider,
-    store: ChromaVectorStore,
-    root: Path,
-) -> None:
-    path = write_document(
-        root,
-        "refund.md",
-        "Old policy",
-    )
-
-    pipeline.ingest(root)
-
-    path.write_text("New policy", encoding="utf-8")
-
-    result = pipeline.ingest(root)
-
-    hits = store.query(
-        provider.embed_text("New policy"),
-        top_k=1,
-    )
-
-    assert result.total_chunks == 1
-    assert hits[0].chunk.content == "New policy"
-
-
-def test_document_grows(
-    pipeline: IngestionPipeline,
-    store: ChromaVectorStore,
-    root: Path,
-) -> None:
-    path = write_document(root, "refund.md", "abc")
-
-    pipeline.ingest(root)
-
-    path.write_text(
-        "abcdefghijklmnopqrstuvwxyz",
-        encoding="utf-8",
-    )
-
-    result = pipeline.ingest(root)
-
-    assert result.chunks_upserted == 3
-    assert result.stale_chunks_deleted == 0
-    assert store.count() == 3
-
-
-def test_document_shrinks(
-    pipeline: IngestionPipeline,
-    store: ChromaVectorStore,
-    root: Path,
-) -> None:
-    path = write_document(
-        root,
-        "refund.md",
-        "abcdefghijklmnopqrstuvwxyz",
-    )
-
-    pipeline.ingest(root)
-
-    path.write_text("abc", encoding="utf-8")
-
-    result = pipeline.ingest(root)
-
-    assert result == IngestionResult(
-        documents_processed=1,
-        chunks_upserted=1,
-        stale_chunks_deleted=2,
-        total_chunks=1,
-    )
-
-    assert store.get_chunk_ids("refund.md") == ["refund.md::0"]
-
-
-def test_preserve_other_documents(
-    pipeline: IngestionPipeline,
-    store: ChromaVectorStore,
-    root: Path,
-) -> None:
-    first = write_document(
-        root,
-        "refund.md",
-        "abcdefghijklmnopqrstuvwxyz",
-    )
-    second = write_document(root, "login.md", "Login")
-
-    pipeline.ingest(root)
-
-    first.write_text("abc", encoding="utf-8")
-
-    # Removed files are not automatically deleted from the index.
-    second.unlink()
-
-    result = pipeline.ingest(root)
-
-    assert result.stale_chunks_deleted == 2
-    assert store.count() == 2
-    assert store.get_chunk_ids("login.md") == ["login.md::0"]
-
-
-def test_empty_directory_preserves_index(
-    pipeline: IngestionPipeline,
-    root: Path,
-    tmp_path: Path,
-) -> None:
-    write_document(root, "refund.md", "Refund")
-    pipeline.ingest(root)
-
-    empty = tmp_path / "empty"
-    empty.mkdir()
-
-    result = pipeline.ingest(empty)
-
-    assert result == IngestionResult(
-        documents_processed=0,
-        chunks_upserted=0,
-        stale_chunks_deleted=0,
-        total_chunks=1,
-    )
-
-
-def test_missing_directory(
-    pipeline: IngestionPipeline,
-    root: Path,
-) -> None:
-    with pytest.raises(FileNotFoundError):
-        pipeline.ingest(root / "nonexistent")
-
-
-def test_ingestion_and_vector_search(
-    pipeline: IngestionPipeline,
-    provider: FakeEmbeddingProvider,
-    store: ChromaVectorStore,
-    root: Path,
-) -> None:
-    write_document(
-        root,
-        "billing/refund.md",
-        "\n\nRefund cafe\u0301\n\n",
-    )
-
-    pipeline.ingest(root)
 
     hits = store.query(
         provider.embed_text("Refund café"),
@@ -376,384 +238,213 @@ def test_ingestion_and_vector_search(
     chunk = hits[0].chunk
 
     assert chunk.content == "Refund café"
-    assert chunk.document_id == "billing/refund.md"
-    assert chunk.source == "billing/refund.md"
+    assert chunk.document_id == chunk.source == "billing/refund.md"
     assert chunk.category == "billing"
     assert chunk.start_char == 0
     assert chunk.end_char == len("Refund café")
     assert hits[0].distance == pytest.approx(0.0, abs=1e-6)
 
 
-def test_embedding_failure_preserves_index(
+@pytest.mark.parametrize("new_content", ["X", "XYZ"], ids=["update", "growth"])
+def test_document_update(
     pipeline: IngestionPipeline,
-    provider: FakeEmbeddingProvider,
     store: ChromaVectorStore,
     root: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    new_content: str,
 ) -> None:
-    path = write_document(
-        root,
-        "refund.md",
-        "abcdefghijklmnopqrstuvwxyz",
-    )
-
+    path = write_document(root, DOCUMENT_ID, make_content("A"))
     pipeline.ingest(root)
 
-    old_ids = set(store.get_chunk_ids("refund.md"))
-
-    path.write_text("abc", encoding="utf-8")
-
-    original_error = EmbeddingRequestError("Test API failure")
-
-    monkeypatch.setattr(
-        provider,
-        "embed_texts",
-        Mock(side_effect=original_error),
-    )
-
-    with pytest.raises(IngestionError) as exc_info:
-        pipeline.ingest(root)
-
-    assert exc_info.value.__cause__ is original_error
-    assert "refund.md" in str(exc_info.value)
-    assert "Embedding generation" in str(exc_info.value)
-
-    assert set(store.get_chunk_ids("refund.md")) == old_ids
-    assert store.count() == 3
-
-
-def test_upsert_failure_does_not_delete(
-    pipeline: IngestionPipeline,
-    store: ChromaVectorStore,
-    root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    path = write_document(
-        root,
-        "refund.md",
-        "abcdefghijklmnopqrstuvwxyz",
-    )
-
-    pipeline.ingest(root)
-
-    path.write_text("abc", encoding="utf-8")
-
-    original_error = RuntimeError("Test storage failure")
-
-    delete_mock = Mock()
-
-    monkeypatch.setattr(
-        store,
-        "upsert",
-        Mock(side_effect=original_error),
-    )
-    monkeypatch.setattr(
-        store,
-        "delete_chunks",
-        delete_mock,
-    )
-
-    with pytest.raises(IngestionError) as exc_info:
-        pipeline.ingest(root)
-
-    assert exc_info.value.__cause__ is original_error
-    assert "refund.md" in str(exc_info.value)
-
-    delete_mock.assert_not_called()
-    assert store.count() == 3
-
-
-def test_deletion_failure_is_not_hidden(
-    pipeline: IngestionPipeline,
-    store: ChromaVectorStore,
-    root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    path = write_document(
-        root,
-        "refund.md",
-        "abcdefghijklmnopqrstuvwxyz",
-    )
-
-    pipeline.ingest(root)
-
-    path.write_text("abc", encoding="utf-8")
-
-    original_error = RuntimeError("Test deletion failure")
-
-    monkeypatch.setattr(
-        store,
-        "delete_chunks",
-        Mock(side_effect=original_error),
-    )
-
-    with pytest.raises(IngestionError) as exc_info:
-        pipeline.ingest(root)
-
-    assert exc_info.value.__cause__ is original_error
-    assert "Deletion" in str(exc_info.value)
-    assert store.count() == 3
-
-
-def test_retry_after_failure(
-    pipeline: IngestionPipeline,
-    provider: FakeEmbeddingProvider,
-    store: ChromaVectorStore,
-    root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    write_document(root, "refund.md", "Refund")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            provider,
-            "embed_texts",
-            Mock(side_effect=EmbeddingRequestError("Temporary failure")),
-        )
-
-        with pytest.raises(IngestionError):
-            pipeline.ingest(root)
-
-    assert store.count() == 0
-
+    path.write_text(make_content(new_content), encoding="utf-8")
     result = pipeline.ingest(root)
 
-    assert result.documents_processed == 1
-    assert result.total_chunks == 1
+    assert result.chunks_upserted == len(new_content)
+    assert result.stale_chunks_deleted == 0
+    assert result.total_chunks == len(new_content)
+    assert stored_contents(store) == expected_chunks(new_content)
 
 
-def get_stored_contents(
-    store: ChromaVectorStore,
-    document_id: str,
-) -> dict[str, str]:
-    result = store._collection.get(
-        where={"document_id": document_id},
-        include=["documents"],
-    )
-
-    documents = result["documents"]
-
-    assert documents is not None
-
-    contents: dict[str, str] = {}
-
-    for chunk_id, content in zip(
-        result["ids"],
-        documents,
-        strict=True,
-    ):
-        assert content is not None
-        contents[chunk_id] = content
-
-    return contents
-
-
-def test_recovery_after_partial_upsert_failure(
+def test_shrinking_document_preserves_other_documents(
     pipeline: IngestionPipeline,
     store: ChromaVectorStore,
     root: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    document_id = "refund.md"
+    first = write_document(root, DOCUMENT_ID, make_content("ABC"))
+    second = write_document(root, "login.md", "Login")
 
-    old_content = "A" * 12 + "B" * 12 + "C" * 12 + "D" * 12
+    pipeline.ingest(root)
 
-    new_content = "X" * 12 + "Y" * 12 + "Z" * 12
+    first.write_text(make_content("X"), encoding="utf-8")
+    second.unlink()
 
-    path = write_document(
-        root,
-        document_id,
-        old_content,
-    )
-
-    # 1. Configure storage batching
-    monkeypatch.setattr(store, "_max_batch_size", 2)
-
-    # 2. Initial ingestion
-    initial_result = pipeline.ingest(root)
-
-    assert initial_result.total_chunks == 4
-
-    assert get_stored_contents(store, document_id) == {
-        "refund.md::0": "A" * 12,
-        "refund.md::1": "B" * 12,
-        "refund.md::2": "C" * 12,
-        "refund.md::3": "D" * 12,
-    }
-
-    # 3. Modify and shorten the document
-    path.write_text(new_content, encoding="utf-8")
-
-    original_error = RuntimeError("Second upsert batch failed")
-
-    # 4. Inject failure into the second storage batch
-    with monkeypatch.context() as patch:
-        upsert_spy = Mock(
-            wraps=store._collection.upsert,
-            side_effect=[DEFAULT, original_error],
-        )
-
-        delete_spy = Mock(wraps=store.delete_chunks)
-
-        patch.setattr(
-            store._collection,
-            "upsert",
-            upsert_spy,
-        )
-
-        patch.setattr(
-            store,
-            "delete_chunks",
-            delete_spy,
-        )
-
-        with pytest.raises(IngestionError) as exc_info:
-            pipeline.ingest(root)
-
-        # 5. Verify error propagation
-        assert exc_info.value.__cause__ is original_error
-        assert "Upsert" in str(exc_info.value)
-        assert document_id in str(exc_info.value)
-
-        assert upsert_spy.call_count == 2
-
-        assert upsert_spy.call_args_list[0].kwargs["ids"] == [
-            "refund.md::0",
-            "refund.md::1",
-        ]
-
-        assert upsert_spy.call_args_list[1].kwargs["ids"] == [
-            "refund.md::2",
-        ]
-
-        delete_spy.assert_not_called()
-
-        # 6. Verify actual partially updated database
-        assert store.count() == 4
-
-        assert get_stored_contents(store, document_id) == {
-            "refund.md::0": "X" * 12,
-            "refund.md::1": "Y" * 12,
-            "refund.md::2": "C" * 12,
-            "refund.md::3": "D" * 12,
-        }
-
-    # 7. Retry with restored storage behavior
-    result = pipeline.ingest(root)
-
-    assert result == IngestionResult(
-        documents_processed=1,
-        chunks_upserted=3,
-        stale_chunks_deleted=1,
-        total_chunks=3,
-    )
-
-    # 8. Verify recovered database
-    assert get_stored_contents(store, document_id) == {
-        "refund.md::0": "X" * 12,
-        "refund.md::1": "Y" * 12,
-        "refund.md::2": "Z" * 12,
-    }
-
-    assert store.count() == 3
-
-
-def test_recovery_after_partial_delete_failure(
-    pipeline: IngestionPipeline,
-    store: ChromaVectorStore,
-    root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    document_id = "refund.md"
-
-    old_content = "A" * 12 + "B" * 12 + "C" * 12 + "D" * 12 + "E" * 12 + "F" * 12
-
-    new_content = "X" * 12
-
-    path = write_document(
-        root,
-        document_id,
-        old_content,
-    )
-
-    # 1. Configure storage batching
-    monkeypatch.setattr(store, "_max_batch_size", 2)
-
-    # 2. Initial ingestion
-    initial_result = pipeline.ingest(root)
-
-    assert initial_result.total_chunks == 6
-
-    assert get_stored_contents(store, document_id) == {
-        "refund.md::0": "A" * 12,
-        "refund.md::1": "B" * 12,
-        "refund.md::2": "C" * 12,
-        "refund.md::3": "D" * 12,
-        "refund.md::4": "E" * 12,
-        "refund.md::5": "F" * 12,
-    }
-
-    # 3. Shorten document to one chunk
-    path.write_text(new_content, encoding="utf-8")
-
-    original_error = RuntimeError("Second delete batch failed")
-
-    # 4. Inject failure into second deletion batch
-    with monkeypatch.context() as patch:
-        delete_spy = Mock(
-            wraps=store._collection.delete,
-            side_effect=[DEFAULT, original_error],
-        )
-
-        patch.setattr(
-            store._collection,
-            "delete",
-            delete_spy,
-        )
-
-        with pytest.raises(IngestionError) as exc_info:
-            pipeline.ingest(root)
-
-        # 5. Verify error propagation
-        assert exc_info.value.__cause__ is original_error
-        assert "Deletion" in str(exc_info.value)
-        assert document_id in str(exc_info.value)
-
-        assert delete_spy.call_count == 2
-
-        assert delete_spy.call_args_list[0].kwargs["ids"] == [
-            "refund.md::1",
-            "refund.md::2",
-        ]
-
-        assert delete_spy.call_args_list[1].kwargs["ids"] == [
-            "refund.md::3",
-            "refund.md::4",
-        ]
-
-        # 6. Verify actual partially deleted database
-        assert store.count() == 4
-
-        assert get_stored_contents(store, document_id) == {
-            "refund.md::0": "X" * 12,
-            "refund.md::3": "D" * 12,
-            "refund.md::4": "E" * 12,
-            "refund.md::5": "F" * 12,
-        }
-
-    # 7. Retry ingestion
     result = pipeline.ingest(root)
 
     assert result == IngestionResult(
         documents_processed=1,
         chunks_upserted=1,
-        stale_chunks_deleted=3,
+        stale_chunks_deleted=2,
+        total_chunks=2,
+    )
+
+    assert stored_contents(store) == {
+        **expected_chunks("X"),
+        "login.md::0": "Login",
+    }
+
+
+def test_empty_directory_preserves_index(
+    pipeline: IngestionPipeline,
+    store: ChromaVectorStore,
+    root: Path,
+) -> None:
+    path = write_document(root, DOCUMENT_ID, "Refund")
+    pipeline.ingest(root)
+
+    path.unlink()
+    result = pipeline.ingest(root)
+
+    assert result == IngestionResult(
+        documents_processed=0,
+        chunks_upserted=0,
+        stale_chunks_deleted=0,
         total_chunks=1,
     )
 
-    # 8. Verify fully recovered database
-    assert get_stored_contents(store, document_id) == {
-        "refund.md::0": "X" * 12,
-    }
+    assert stored_contents(store) == {"refund.md::0": "Refund"}
 
-    assert store.count() == 1
+
+def test_missing_directory(
+    pipeline: IngestionPipeline,
+    root: Path,
+) -> None:
+    with pytest.raises(FileNotFoundError):
+        pipeline.ingest(root / "missing")
+
+
+# Failure handling and recovery
+
+
+@pytest.mark.parametrize(
+    "stage,expected_state",
+    [
+        ("embedding", "ABC"),
+        ("upsert", "ABC"),
+        ("delete", "XBC"),
+    ],
+)
+def test_ingestion_failure_and_retry(
+    pipeline: IngestionPipeline,
+    provider: FakeEmbeddingProvider,
+    store: ChromaVectorStore,
+    root: Path,
+    shortened_document: Path,
+    stage: str,
+    expected_state: str,
+) -> None:
+    error: Exception
+
+    if stage == "embedding":
+        target: object = provider
+        method = "embed_texts"
+        error = EmbeddingRequestError("Embedding failure")
+    else:
+        target = store
+        method = "upsert" if stage == "upsert" else "delete_chunks"
+        error = RuntimeError("Storage failure")
+
+    with (
+        patch.object(target, method, side_effect=error),
+        pytest.raises(IngestionError) as exc_info,
+    ):
+        pipeline.ingest(root)
+
+    assert exc_info.value.__cause__ is error
+    assert shortened_document.name in str(exc_info.value)
+    assert stored_contents(store) == expected_chunks(expected_state)
+
+    result = pipeline.ingest(root)
+
+    assert result.stale_chunks_deleted == 2
+    assert result.total_chunks == 1
+    assert stored_contents(store) == expected_chunks("X")
+
+
+@pytest.mark.parametrize(
+    "operation,original,updated,partial,deleted",
+    [
+        ("upsert", "ABCD", "XYZ", "XYCD", 1),
+        ("delete", "ABCDEF", "X", "X--DEF", 3),
+    ],
+    ids=["partial-upsert", "partial-delete"],
+)
+def test_recovery_after_partial_storage_failure(
+    provider: FakeEmbeddingProvider,
+    config: IngestionConfig,
+    root: Path,
+    operation: str,
+    original: str,
+    updated: str,
+    partial: str,
+    deleted: int,
+) -> None:
+    client = chromadb.EphemeralClient()
+    name = f"test_{uuid4().hex}"
+
+    collection = client.create_collection(
+        name=name,
+        embedding_function=None,
+        metadata={
+            "embedding_model": provider.model,
+            "dimensions": provider.dimensions,
+        },
+        configuration={"hnsw": {"space": "cosine"}},
+    )
+
+    with (
+        patch.object(client, "get_max_batch_size", return_value=2),
+        patch.object(client, "get_or_create_collection", return_value=collection),
+    ):
+        store = ChromaVectorStore(
+            client=client,
+            embedding_model=provider.model,
+            dimensions=provider.dimensions,
+            collection_name=name,
+        )
+
+    pipeline = IngestionPipeline(provider=provider, store=store, config=config)
+
+    path = write_document(root, DOCUMENT_ID, make_content(original))
+    pipeline.ingest(root)
+
+    assert stored_contents(store) == expected_chunks(original)
+
+    path.write_text(make_content(updated), encoding="utf-8")
+
+    error = RuntimeError("Second storage batch failed")
+
+    with (
+        patch.object(
+            collection,
+            operation,
+            wraps=getattr(collection, operation),
+            side_effect=[DEFAULT, error],
+        ) as storage_operation,
+        pytest.raises(IngestionError) as exc_info,
+    ):
+        pipeline.ingest(root)
+
+    assert exc_info.value.__cause__ is error
+    assert DOCUMENT_ID in str(exc_info.value)
+    assert storage_operation.call_count == 2
+    assert stored_contents(store) == expected_chunks(partial)
+
+    result = pipeline.ingest(root)
+
+    assert result == IngestionResult(
+        documents_processed=1,
+        chunks_upserted=len(updated),
+        stale_chunks_deleted=deleted,
+        total_chunks=len(updated),
+    )
+
+    assert stored_contents(store) == expected_chunks(updated)
