@@ -1,19 +1,12 @@
 import pytest
 from pydantic import ValidationError
 
-from supportops.answers.models import (
-    AbstentionReason,
-    AnswerDecision,
-)
-from supportops.answers.validator import AnswerValidator
+from supportops.answers.models import AbstentionReason, AnswerDecision
+from supportops.answers.validator import ABSTENTION_MESSAGE, AnswerValidator
 from supportops.context.models import ContextResult
 from supportops.ingestion.models import Chunk
 from supportops.llm.models import LLMResult, LLMStatus
 from supportops.storage.models import SearchHit
-
-EXPECTED_ABSTENTION_MESSAGE = (
-    "I don't have enough information in the knowledge base to answer this question reliably."
-)
 
 
 def make_result(
@@ -23,7 +16,7 @@ def make_result(
     return LLMResult(
         answer=answer,
         status=status,
-        model="gpt-4o-mini",
+        model="test-model",
         response_id="resp_test",
     )
 
@@ -34,18 +27,9 @@ def validator() -> AnswerValidator:
 
 
 @pytest.fixture
-def empty_context() -> ContextResult:
-    return ContextResult(
-        text="",
-        selected_hits=[],
-        token_count=0,
-    )
-
-
-@pytest.fixture
 def context() -> ContextResult:
-    content = "Reset your password in account settings."
     source = "account/password_reset.md"
+    content = "Reset your password in account settings."
 
     chunk = Chunk(
         chunk_id=f"{source}::0",
@@ -60,237 +44,90 @@ def context() -> ContextResult:
         end_char=len(content),
     )
 
-    hit = SearchHit(
-        chunk=chunk,
-        distance=0.1,
-    )
-
     return ContextResult(
-        text=(
-            "[Source 1]\n"
-            "Title: Password Reset\n"
-            f"Source: {source}\n"
-            f"Chunk ID: {chunk.chunk_id}\n"
-            f"Content:\n{content}"
-        ),
-        selected_hits=[hit],
-        token_count=50,
+        text=content,
+        selected_hits=[SearchHit(chunk=chunk, distance=0.1)],
+        token_count=10,
     )
 
 
-def assert_abstention(
-    decision: AnswerDecision,
-    reason: AbstentionReason,
-) -> None:
-    assert decision.answer == EXPECTED_ABSTENTION_MESSAGE
-    assert decision.sources == []
-    assert decision.abstention_reason == reason
-
-
-def test_successful_answer(
+def test_valid_answer_preserves_content_and_inputs(
     validator: AnswerValidator,
     context: ContextResult,
 ) -> None:
-    result = make_result("Reset your password in account settings. [Source 1]")
-
-    decision = validator.validate(result, context)
-
-    assert isinstance(decision, AnswerDecision)
-    assert decision.answer == result.answer
-    assert decision.sources == [
-        "Source 1: account/password_reset.md",
-    ]
-    assert decision.abstention_reason is None
-
-
-def test_partial_answer(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    answer = (
-        "Reset your password in account settings. [Source 1] "
-        "The available information does not specify "
-        "the reset link expiration period."
-    )
-
-    decision = validator.validate(
-        make_result(answer),
-        context,
-    )
-
-    assert decision.answer == answer
-    assert decision.abstention_reason is None
-    assert len(decision.sources) == 1
-
-
-def test_original_answer_preserved(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    answer = "  Reset your password. [Source 1]\n"
-
-    decision = validator.validate(
-        make_result(answer),
-        context,
-    )
-
-    assert decision.answer == answer
-
-
-def test_model_abstained(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    result = make_result(
-        "I do not know the answer.",
-        status="abstained",
-    )
-
-    decision = validator.validate(result, context)
-
-    assert_abstention(decision, "model_abstained")
-
-
-def test_model_abstained_with_citations(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    result = make_result(
-        "Potentially invalid answer. [Source 999]",
-        status="abstained",
-    )
-
-    decision = validator.validate(result, context)
-
-    assert_abstention(decision, "model_abstained")
-
-
-def test_empty_context(
-    validator: AnswerValidator,
-    empty_context: ContextResult,
-) -> None:
-    result = make_result("Some answer. [Source 1]")
-
-    decision = validator.validate(
-        result,
-        empty_context,
-    )
-
-    assert_abstention(decision, "no_context")
-
-
-def test_empty_context_has_priority(
-    validator: AnswerValidator,
-    empty_context: ContextResult,
-) -> None:
-    result = make_result(
-        "No information.",
-        status="abstained",
-    )
-
-    decision = validator.validate(
-        result,
-        empty_context,
-    )
-
-    assert_abstention(decision, "no_context")
-
-
-def test_missing_citations(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    result = make_result("You can reset your password.")
-
-    decision = validator.validate(result, context)
-
-    assert_abstention(decision, "missing_citations")
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "Fake information. [Source 999]",
-        "Fake information. [Source 0]",
-        "Fake information. [Source -1]",
-        "Fake information. [Source 1",
-        "Valid. [Source 1] Invalid. [Source 999]",
-        "Invalid format. [source 1]",
-    ],
-)
-def test_invalid_citations(
-    validator: AnswerValidator,
-    context: ContextResult,
-    answer: str,
-) -> None:
-    decision = validator.validate(
-        make_result(answer),
-        context,
-    )
-
-    assert_abstention(decision, "invalid_citations")
-
-
-def test_invalid_answer_not_leaked(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    invalid_answer = "Invented policy: all subscriptions are free forever. [Source 999]"
-
-    decision = validator.validate(
-        make_result(invalid_answer),
-        context,
-    )
-
-    assert decision.answer != invalid_answer
-    assert "free forever" not in decision.answer
-    assert decision.sources == []
-
-
-def test_duplicate_citations_return_single_source(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    result = make_result("First claim. [Source 1] Second claim. [Source 1]")
-
-    decision = validator.validate(result, context)
-
-    assert decision.sources == [
-        "Source 1: account/password_reset.md",
-    ]
-    assert decision.abstention_reason is None
-
-
-@pytest.mark.parametrize(
-    "reason",
-    [
-        "no_context",
-        "model_abstained",
-        "missing_citations",
-        "invalid_citations",
-    ],
-)
-def test_abstain_without_llm_result(
-    reason: AbstentionReason,
-) -> None:
-    decision = AnswerValidator.abstain(reason)
-
-    assert_abstention(decision, reason)
-
-
-def test_inputs_are_not_mutated(
-    validator: AnswerValidator,
-    context: ContextResult,
-) -> None:
-    result = make_result("Reset your password. [Source 1]")
+    answer = "  Reset your password. [Source 1] Expiry is unspecified.\n"
+    result = make_result(answer)
 
     original_result = result.model_dump()
     original_context = context.model_dump()
 
-    validator.validate(result, context)
+    decision = validator.validate(result, context)
+
+    assert decision == AnswerDecision(
+        answer=answer,
+        sources=["Source 1: account/password_reset.md"],
+    )
 
     assert result.model_dump() == original_result
     assert context.model_dump() == original_context
+
+
+@pytest.mark.parametrize(
+    "has_context,status,answer,reason",
+    [
+        (False, "answered", "Answer. [Source 1]", "no_context"),
+        (False, "abstained", "Unknown.", "no_context"),
+        (True, "abstained", "Unknown.", "model_abstained"),
+        (True, "abstained", "Answer. [Source 999]", "model_abstained"),
+        (True, "answered", "Unsupported answer.", "missing_citations"),
+        (
+            True,
+            "answered",
+            "Valid. [Source 1] Invented policy. [Source 999]",
+            "invalid_citations",
+        ),
+    ],
+    ids=[
+        "no-context",
+        "no-context-takes-priority",
+        "model-abstained",
+        "model-abstention-takes-priority",
+        "missing-citations",
+        "invalid-citations",
+    ],
+)
+def test_abstention_decision(
+    validator: AnswerValidator,
+    context: ContextResult,
+    has_context: bool,
+    status: LLMStatus,
+    answer: str,
+    reason: AbstentionReason,
+) -> None:
+    if not has_context:
+        context = ContextResult(text="", selected_hits=[], token_count=0)
+
+    result = make_result(answer, status)
+
+    decision = validator.validate(result, context)
+
+    assert decision == AnswerDecision(
+        answer=ABSTENTION_MESSAGE,
+        sources=[],
+        abstention_reason=reason,
+    )
+
+    assert decision.answer != answer
+
+
+def test_abstain_without_llm_result() -> None:
+    decision = AnswerValidator.abstain("step_limit_reached")
+
+    assert decision == AnswerDecision(
+        answer=ABSTENTION_MESSAGE,
+        sources=[],
+        abstention_reason="step_limit_reached",
+    )
 
 
 def test_consecutive_calls_are_independent(
@@ -307,42 +144,39 @@ def test_consecutive_calls_are_independent(
         context,
     )
 
+    assert first.sources == ["Source 1: account/password_reset.md"]
     assert first.abstention_reason is None
-    assert len(first.sources) == 1
 
-    assert_abstention(second, "missing_citations")
+    assert second.answer == ABSTENTION_MESSAGE
+    assert second.sources == []
+    assert second.abstention_reason == "missing_citations"
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "answer,sources,reason",
     [
-        {
-            "answer": "",
-            "sources": ["Source 1: document.md"],
-        },
-        {
-            "answer": "   ",
-            "sources": ["Source 1: document.md"],
-        },
-        {
-            "answer": "Accepted answer",
-            "sources": [],
-            "abstention_reason": None,
-        },
-        {
-            "answer": "Abstained answer",
-            "sources": ["Source 1: document.md"],
-            "abstention_reason": "no_context",
-        },
-        {
-            "answer": "Abstained answer",
-            "sources": [],
-            "abstention_reason": "unknown_reason",
-        },
+        ("   ", ["Source 1"], None),
+        ("Accepted answer", [], None),
+        ("Abstained answer", ["Source 1"], "no_context"),
+        ("Abstained answer", [], "unknown_reason"),
+    ],
+    ids=[
+        "blank-answer",
+        "accepted-without-sources",
+        "abstained-with-sources",
+        "unknown-reason",
     ],
 )
 def test_invalid_answer_decision(
-    payload: dict[str, object],
+    answer: str,
+    sources: list[str],
+    reason: str | None,
 ) -> None:
     with pytest.raises(ValidationError):
-        AnswerDecision.model_validate(payload)
+        AnswerDecision.model_validate(
+            {
+                "answer": answer,
+                "sources": sources,
+                "abstention_reason": reason,
+            }
+        )

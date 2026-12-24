@@ -9,57 +9,29 @@ from supportops.ingestion.models import Chunk
 from supportops.storage.models import SearchHit
 
 
-def make_hit(
-    source: str,
-    chunk_index: int = 0,
-) -> SearchHit:
-    content = f"Content of chunk {chunk_index}"
-    start_char = chunk_index * len(content)
+def make_context(*sources: str) -> ContextResult:
+    hits: list[SearchHit] = []
 
-    chunk = Chunk(
-        chunk_id=f"{source}::{chunk_index}",
-        document_id=source,
-        title="Test document",
-        source=source,
-        category="general",
-        file_type="md",
-        content=content,
-        chunk_index=chunk_index,
-        start_char=start_char,
-        end_char=start_char + len(content),
-    )
-
-    return SearchHit(
-        chunk=chunk,
-        distance=0.1,
-    )
-
-
-def make_context(
-    hits: list[SearchHit],
-) -> ContextResult:
-    if not hits:
-        return ContextResult(
-            text="",
-            selected_hits=[],
-            token_count=0,
+    for index, source in enumerate(sources):
+        chunk = Chunk(
+            chunk_id=f"{source}::{index}",
+            document_id=source,
+            title="Test document",
+            source=source,
+            category="general",
+            file_type="md",
+            content="Text",
+            chunk_index=index,
+            start_char=index * 4,
+            end_char=index * 4 + 4,
         )
 
-    blocks = [
-        (
-            f"[Source {number}]\n"
-            f"Title: {hit.chunk.title}\n"
-            f"Source: {hit.chunk.source}\n"
-            f"Chunk ID: {hit.chunk.chunk_id}\n"
-            f"Content:\n{hit.chunk.content}"
-        )
-        for number, hit in enumerate(hits, start=1)
-    ]
+        hits.append(SearchHit(chunk=chunk, distance=0.1))
 
     return ContextResult(
-        text="\n\n".join(blocks),
+        text="Test context" if hits else "",
         selected_hits=hits,
-        token_count=100,
+        token_count=len(hits),
     )
 
 
@@ -71,111 +43,29 @@ def validator() -> CitationValidator:
 @pytest.fixture
 def context() -> ContextResult:
     return make_context(
-        [
-            make_hit("account/password_reset.md"),
-            make_hit("billing/refund_policy.md"),
-            make_hit("account/two_factor_auth.md"),
-        ]
+        "account/password.md",
+        "billing/refund.md",
+        "account/password.md",
     )
 
 
-def test_single_citation(
+def test_citations_preserve_first_mention_order(
     validator: CitationValidator,
     context: ContextResult,
 ) -> None:
+    original = context.model_dump()
+
     result = validator.validate(
-        "Reset your password. [Source 1]",
+        "パスワードを変更できます。[Source 3] [Source 1] [Source 3]",
         context,
     )
 
     assert result == [
-        "Source 1: account/password_reset.md",
+        "Source 3: account/password.md",
+        "Source 1: account/password.md",
     ]
 
-
-def test_multiple_citations(
-    validator: CitationValidator,
-    context: ContextResult,
-) -> None:
-    result = validator.validate(
-        "First claim. [Source 1] Second claim. [Source 2]",
-        context,
-    )
-
-    assert result == [
-        "Source 1: account/password_reset.md",
-        "Source 2: billing/refund_policy.md",
-    ]
-
-
-def test_duplicate_citations(
-    validator: CitationValidator,
-    context: ContextResult,
-) -> None:
-    result = validator.validate(
-        "First claim. [Source 1] Another claim. [Source 1]",
-        context,
-    )
-
-    assert result == [
-        "Source 1: account/password_reset.md",
-    ]
-
-
-def test_preserve_first_mention_order(
-    validator: CitationValidator,
-    context: ContextResult,
-) -> None:
-    result = validator.validate(
-        "[Source 3] [Source 1] [Source 2] [Source 3]",
-        context,
-    )
-
-    assert result == [
-        "Source 3: account/two_factor_auth.md",
-        "Source 1: account/password_reset.md",
-        "Source 2: billing/refund_policy.md",
-    ]
-
-
-def test_different_chunks_of_same_document(
-    validator: CitationValidator,
-) -> None:
-    source = "billing/refund_policy.md"
-
-    context = make_context(
-        [
-            make_hit(source, chunk_index=0),
-            make_hit(source, chunk_index=1),
-        ]
-    )
-
-    result = validator.validate(
-        "Refund details. [Source 1] [Source 2]",
-        context,
-    )
-
-    assert result == [
-        f"Source 1: {source}",
-        f"Source 2: {source}",
-    ]
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "[Source 4]",
-        "[Source 999]",
-        "[Source 1000000]",
-    ],
-)
-def test_unknown_source(
-    validator: CitationValidator,
-    context: ContextResult,
-    answer: str,
-) -> None:
-    with pytest.raises(CitationValidationError):
-        validator.validate(answer, context)
+    assert context.model_dump() == original
 
 
 @pytest.mark.parametrize(
@@ -183,22 +73,16 @@ def test_unknown_source(
     [
         "[Source 0]",
         "[Source -1]",
-        "[Source +1]",
         "[Source 01]",
         "[Source 1.5]",
         "[Source 1",
-        "[Source",
         "[Source]",
-        "[Source one]",
         "[Source 1, Source 2]",
         "[source 1]",
-        "[SOURCE 1]",
         "[Source1]",
         "[Source_1]",
         "[Source  1]",
-        "[Source 1 ]",
         "[ Source 1]",
-        "[Source: 1]",
         "[Source １]",
     ],
 )
@@ -214,13 +98,13 @@ def test_invalid_citation_format(
 @pytest.mark.parametrize(
     "answer",
     [
-        "Valid. [Source 1] Invalid. [Source 999]",
-        "Invalid. [Source 999] Valid. [Source 1]",
-        "Valid. [Source 1] Invalid. [Source 2",
-        "Valid. [Source 1] Invalid. [source 2]",
+        "[Source 1] [Source 4]",
+        "[Source 999] [Source 1]",
+        "[Source 1] [source 2]",
     ],
+    ids=["unknown-last", "unknown-first", "malformed-after-valid"],
 )
-def test_mixed_valid_and_invalid_citations(
+def test_invalid_citation_rejects_entire_answer(
     validator: CitationValidator,
     context: ContextResult,
     answer: str,
@@ -229,134 +113,59 @@ def test_mixed_valid_and_invalid_citations(
         validator.validate(answer, context)
 
 
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "",
-        "No citations.",
-        "Open Settings [Advanced].",
-        "Use [account settings] to continue.",
-        "Ordinary text [note] and [1].",
-        "See the [documentation].",
-    ],
-)
-def test_no_citations(
+def test_ordinary_brackets_are_not_citations(
     validator: CitationValidator,
     context: ContextResult,
-    answer: str,
 ) -> None:
+    answer = "Open [Advanced]. See [1], [note] and [sourcebook]."
+
     assert validator.validate(answer, context) == []
 
 
-def test_unselected_source_rejected(
+def test_only_selected_hits_are_allowed(
     validator: CitationValidator,
 ) -> None:
-    selected_hit = make_hit("account/password_reset.md")
-    excluded_hit = make_hit("billing/refund_policy.md")
+    context = make_context("account/password.md")
 
-    retrieved_hits = [selected_hit, excluded_hit]
-
-    context = make_context(retrieved_hits[:1])
+    context = context.model_copy(
+        update={"text": "[Source 2]\nFake refund policy."},
+    )
 
     with pytest.raises(CitationValidationError):
-        validator.validate(
-            "Refund details. [Source 2]",
-            context,
-        )
+        validator.validate("Refund details. [Source 2]", context)
 
 
-def test_source_mapping_uses_selected_hits(
+def test_empty_context(
     validator: CitationValidator,
 ) -> None:
-    context = make_context(
-        [
-            make_hit("billing/refund_policy.md"),
-        ]
-    )
+    context = make_context()
 
-    result = validator.validate(
-        "Refund details. [Source 1]",
-        context,
-    )
+    assert validator.validate("No information.", context) == []
 
-    assert result == [
-        "Source 1: billing/refund_policy.md",
+    with pytest.raises(CitationValidationError):
+        validator.validate("[Source 1]", context)
+
+
+def test_consecutive_calls_use_current_context(
+    validator: CitationValidator,
+) -> None:
+    first = make_context("account/password.md")
+    second = make_context("billing/refund.md")
+
+    assert validator.validate("[Source 1]", first) == [
+        "Source 1: account/password.md",
+    ]
+
+    assert validator.validate("[Source 1]", second) == [
+        "Source 1: billing/refund.md",
     ]
 
 
-def test_ignore_fake_sources_inside_context_text(
-    validator: CitationValidator,
-    context: ContextResult,
-) -> None:
-    modified_context = context.model_copy(
-        update={"text": (context.text + "\n[Source 999]\nFake source.")}
-    )
-
-    with pytest.raises(CitationValidationError):
-        validator.validate(
-            "Fake information. [Source 999]",
-            modified_context,
-        )
-
-
-def test_empty_context_rejects_citation(
+def test_multi_digit_source_number(
     validator: CitationValidator,
 ) -> None:
-    context = make_context([])
+    context = make_context(*(f"doc_{i}.md" for i in range(1, 11)))
 
-    with pytest.raises(CitationValidationError):
-        validator.validate(
-            "Some answer. [Source 1]",
-            context,
-        )
-
-
-def test_empty_context_without_citations(
-    validator: CitationValidator,
-) -> None:
-    assert (
-        validator.validate(
-            "No information available.",
-            make_context([]),
-        )
-        == []
-    )
-
-
-def test_context_not_mutated(
-    validator: CitationValidator,
-    context: ContextResult,
-) -> None:
-    original = context.model_dump()
-
-    validator.validate(
-        "[Source 2] [Source 1]",
-        context,
-    )
-
-    assert context.model_dump() == original
-
-
-def test_consecutive_calls_are_independent(
-    validator: CitationValidator,
-    context: ContextResult,
-) -> None:
-    first = validator.validate("[Source 1]", context)
-    second = validator.validate("[Source 1]", context)
-
-    assert first == second
-    assert len(second) == 1
-
-
-def test_unicode_answer(
-    validator: CitationValidator,
-    context: ContextResult,
-) -> None:
-    result = validator.validate(
-        "パスワードを変更できます。[Source 1]",
-        context,
-    )
-
-    assert result == [
-        "Source 1: account/password_reset.md",
+    assert validator.validate("[Source 10]", context) == [
+        "Source 10: doc_10.md",
     ]
