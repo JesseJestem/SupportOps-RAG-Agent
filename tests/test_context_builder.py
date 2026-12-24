@@ -6,8 +6,8 @@ from pydantic import ValidationError
 
 from supportops.context.builder import ContextBuilder
 from supportops.context.models import ContextResult
-from supportops.ingestion.models import Chunk
 from supportops.storage.models import SearchHit
+from tests.factories import make_hit
 
 ENCODING_NAME = "o200k_base"
 
@@ -22,7 +22,7 @@ def builder() -> ContextBuilder:
     return ContextBuilder(encoding_name=ENCODING_NAME)
 
 
-def make_hit(
+def context_hit(
     content: str = "Password reset instructions.",
     *,
     document_id: str = "account/password_reset.md",
@@ -30,20 +30,8 @@ def make_hit(
     chunk_index: int = 0,
     distance: float = 0.1,
 ) -> SearchHit:
-    return SearchHit(
-        chunk=Chunk(
-            chunk_id=f"{document_id}::{chunk_index}",
-            document_id=document_id,
-            title=title,
-            category=document_id.split("/", 1)[0],
-            file_type="md",
-            source=document_id,
-            content=content,
-            chunk_index=chunk_index,
-            start_char=0,
-            end_char=len(content),
-        ),
-        distance=distance,
+    return make_hit(
+        content, source=document_id, title=title, chunk_index=chunk_index, distance=distance
     )
 
 
@@ -125,7 +113,7 @@ def test_invalid_context_result(
     with pytest.raises(ValidationError):
         ContextResult(
             text=text,
-            selected_hits=[make_hit()] if has_hits else [],
+            selected_hits=[context_hit()] if has_hits else [],
             token_count=token_count,
         )
 
@@ -136,8 +124,8 @@ def test_invalid_context_result(
 def test_context_formatting_and_token_count() -> None:
     builder = ContextBuilder(encoding_name=f"  {ENCODING_NAME}  ")
 
-    first = make_hit("パスワードをリセットしてください。🔐")
-    second = make_hit(
+    first = context_hit("パスワードをリセットしてください。🔐")
+    second = context_hit(
         "Відновлення пароля. <|endoftext|>",
         document_id="billing/refund.md",
         title="Refund Policy",
@@ -177,7 +165,7 @@ def test_token_budget_boundaries(
     budget_delta: int,
     expected_count: int,
 ) -> None:
-    hits = [make_hit(chunk_index=i) for i in range(source_count)]
+    hits = [context_hit(chunk_index=i) for i in range(source_count)]
 
     full_text = "\n\n".join(
         expected_block(hit, i)
@@ -206,9 +194,9 @@ def test_token_budget_boundaries(
 
 
 def test_oversized_chunk_is_skipped_without_source_gaps() -> None:
-    first = make_hit("First document.", chunk_index=0)
-    oversized = make_hit("word " * 3000, chunk_index=1)
-    last = make_hit("Last document.", chunk_index=2)
+    first = context_hit("First document.", chunk_index=0)
+    oversized = context_hit("word " * 3000, chunk_index=1)
+    last = context_hit("Last document.", chunk_index=2)
 
     expected = "\n\n".join(
         [
@@ -233,9 +221,9 @@ def test_oversized_chunk_is_skipped_without_source_gaps() -> None:
 
 
 def test_duplicate_after_oversized_chunk_is_skipped() -> None:
-    oversized = make_hit("word " * 3000, chunk_index=0)
-    duplicate = make_hit("Short duplicate.", chunk_index=0)
-    unique = make_hit("Unique content.", chunk_index=1)
+    oversized = context_hit("word " * 3000, chunk_index=0)
+    duplicate = context_hit("Short duplicate.", chunk_index=0)
+    unique = context_hit("Unique content.", chunk_index=1)
 
     builder = ContextBuilder(
         encoding_name=ENCODING_NAME,
@@ -251,9 +239,9 @@ def test_duplicate_after_oversized_chunk_is_skipped() -> None:
 def test_deduplication_preserves_ranking_and_isolation(
     builder: ContextBuilder,
 ) -> None:
-    first = make_hit("First.", chunk_index=1, distance=0.8)
-    second = make_hit("Second.", chunk_index=0, distance=0.1)
-    duplicate = make_hit("Duplicate.", chunk_index=1, distance=0.05)
+    first = context_hit("First.", chunk_index=1, distance=0.8)
+    second = context_hit("Second.", chunk_index=0, distance=0.1)
+    duplicate = context_hit("Duplicate.", chunk_index=1, distance=0.05)
 
     hits = [first, second, duplicate]
     original = [hit.model_dump() for hit in hits]
@@ -283,9 +271,9 @@ def test_deduplication_preserves_ranking_and_isolation(
 def test_extend_preserves_sources_and_returns_only_new_text(
     builder: ContextBuilder,
 ) -> None:
-    first = make_hit("First.", chunk_index=0)
-    second = make_hit("Second.", chunk_index=1)
-    third = make_hit("Third.", chunk_index=2)
+    first = context_hit("First.", chunk_index=0)
+    second = context_hit("Second.", chunk_index=1)
+    third = context_hit("Third.", chunk_index=2)
 
     previous = builder.build([first, second])
     original = previous.model_copy(deep=True)
@@ -303,8 +291,8 @@ def test_extend_preserves_sources_and_returns_only_new_text(
 def test_extend_respects_shared_token_budget(
     builder: ContextBuilder,
 ) -> None:
-    first = make_hit("First.", chunk_index=0)
-    second = make_hit("Second.", chunk_index=1)
+    first = context_hit("First.", chunk_index=0)
+    second = context_hit("Second.", chunk_index=1)
 
     previous = builder.build([first])
 
@@ -321,7 +309,7 @@ def test_extend_respects_shared_token_budget(
 
 def test_extend_empty_context(builder: ContextBuilder) -> None:
     previous = builder.build([])
-    hit = make_hit()
+    hit = context_hit()
 
     updated = builder.extend(previous, [hit])
 
@@ -332,7 +320,7 @@ def test_extend_empty_context(builder: ContextBuilder) -> None:
 def test_extend_rejects_loss_of_previous_sources(
     builder: ContextBuilder,
 ) -> None:
-    previous = builder.build([make_hit()])
+    previous = builder.build([context_hit()])
 
     limited = ContextBuilder(
         encoding_name=ENCODING_NAME,
@@ -346,8 +334,8 @@ def test_extend_rejects_loss_of_previous_sources(
 def test_added_text_rejects_incompatible_context(
     builder: ContextBuilder,
 ) -> None:
-    previous = builder.build([make_hit("Original.")])
-    unrelated = builder.build([make_hit("Different.", chunk_index=1)])
+    previous = builder.build([context_hit("Original.")])
+    unrelated = builder.build([context_hit("Different.", chunk_index=1)])
 
     with pytest.raises(ValueError):
         builder.get_added_text(previous, unrelated)

@@ -12,8 +12,6 @@ from supportops.agents.models import (
 )
 from supportops.answers.validator import AnswerValidator
 from supportops.context.builder import ContextBuilder
-from supportops.ingestion.models import Chunk
-from supportops.llm.models import LLMResult
 from supportops.prompts.builder import PromptBuilder
 from supportops.prompts.models import PromptResult
 from supportops.services.exceptions import RetrievalError
@@ -22,6 +20,7 @@ from supportops.storage.models import SearchHit
 from supportops.tools.exceptions import ToolExecutionError
 from supportops.tools.knowledge_search import KnowledgeSearchTool
 from supportops.tools.models import ToolCall
+from tests.factories import make_hit, make_llm_result
 
 
 class FakeAgentProvider:
@@ -58,32 +57,11 @@ def search(query: str, call_id: str = "call_1") -> AgentToolRequest:
 
 
 def final(answer: str = "Reset your password. [Source 1]") -> AgentFinalAnswer:
-    return AgentFinalAnswer(
-        result=LLMResult(
-            answer=answer,
-            status="answered",
-            model="test-model",
-            response_id="resp_final",
-        )
-    )
+    return AgentFinalAnswer(result=make_llm_result(answer, response_id="resp_final"))
 
 
-def make_hit(source: str, content: str) -> SearchHit:
-    return SearchHit(
-        chunk=Chunk(
-            chunk_id=f"{source}::0",
-            document_id=source,
-            title="Support article",
-            category="account",
-            file_type="md",
-            source=source,
-            content=content,
-            chunk_index=0,
-            start_char=0,
-            end_char=len(content),
-        ),
-        distance=0.1,
-    )
+def article(source: str, content: str) -> SearchHit:
+    return make_hit(content, source=source, title="Support article", category="account")
 
 
 def make_loop(
@@ -108,7 +86,7 @@ def retrieval() -> Mock:
 
 
 def test_final_answer_at_both_limits(retrieval: Mock) -> None:
-    retrieval.retrieve.return_value = [make_hit("password.md", "Reset your password.")]
+    retrieval.retrieve.return_value = [article("password.md", "Reset your password.")]
     provider = FakeAgentProvider(search("reset"), final())
     loop = make_loop(provider, retrieval, max_steps=2, max_tool_calls=1)
 
@@ -120,8 +98,8 @@ def test_final_answer_at_both_limits(retrieval: Mock) -> None:
 
 
 def test_searches_send_only_new_sources(retrieval: Mock) -> None:
-    first = make_hit("password.md", "Reset your password.")
-    second = make_hit("recovery.md", "Verify your identity.")
+    first = article("password.md", "Reset your password.")
+    second = article("recovery.md", "Verify your identity.")
     retrieval.retrieve.side_effect = [[first], [second, first]]
     provider = FakeAgentProvider(
         search("reset"),
@@ -168,7 +146,7 @@ def test_stop_before_second_search(
 
 
 def test_retry_after_empty_search(retrieval: Mock) -> None:
-    retrieval.retrieve.side_effect = [[], [make_hit("password.md", "Reset your password.")]]
+    retrieval.retrieve.side_effect = [[], [article("password.md", "Reset your password.")]]
     provider = FakeAgentProvider(search("forgot"), search("reset", "call_2"), final())
 
     decision = make_loop(provider, retrieval).run("I forgot my password.")
@@ -190,8 +168,8 @@ def test_failed_search_stops_loop(retrieval: Mock) -> None:
 
 def test_runs_do_not_share_state(retrieval: Mock) -> None:
     retrieval.retrieve.side_effect = [
-        [make_hit("password.md", "Reset your password.")],
-        [make_hit("recovery.md", "Verify your identity.")],
+        [article("password.md", "Reset your password.")],
+        [article("recovery.md", "Verify your identity.")],
     ]
     provider = FakeAgentProvider(
         search("help"),

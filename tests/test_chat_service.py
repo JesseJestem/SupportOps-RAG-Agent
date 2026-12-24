@@ -6,14 +6,13 @@ import pytest
 
 from supportops.answers.validator import ABSTENTION_MESSAGE, AnswerValidator
 from supportops.context.builder import ContextBuilder
-from supportops.ingestion.models import Chunk
 from supportops.llm.exceptions import (
     LLMIncompleteResponseError,
     LLMRefusalError,
     LLMRequestError,
     LLMResponseError,
 )
-from supportops.llm.models import LLMResult, LLMStatus
+from supportops.llm.models import LLMStatus
 from supportops.llm.provider import LLMProvider
 from supportops.prompts.builder import PromptBuilder
 from supportops.schemas import ChatRequest, ChatResponse
@@ -21,38 +20,7 @@ from supportops.services.chat import ChatService
 from supportops.services.exceptions import RetrievalError
 from supportops.services.retrieval import RetrievalService
 from supportops.storage.models import SearchHit
-
-
-def make_hit(source: str, distance: float = 0.1) -> SearchHit:
-    content = f"Content of {source}"
-
-    return SearchHit(
-        chunk=Chunk(
-            chunk_id=f"{source}::0",
-            document_id=source,
-            title=source,
-            source=source,
-            category="general",
-            file_type="md",
-            content=content,
-            chunk_index=0,
-            start_char=0,
-            end_char=len(content),
-        ),
-        distance=distance,
-    )
-
-
-def make_result(
-    answer: str = "Reset your password. [Source 1]",
-    status: LLMStatus = "answered",
-) -> LLMResult:
-    return LLMResult(
-        answer=answer,
-        status=status,
-        model="test-model",
-        response_id="resp_test",
-    )
+from tests.factories import make_hit, make_llm_result
 
 
 class FakeEncoding:
@@ -71,14 +39,14 @@ def offline_tokenizer(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def retrieval() -> Mock:
     mock = Mock(spec=RetrievalService)
-    mock.retrieve.return_value = [make_hit("account/password.md")]
+    mock.retrieve.return_value = [make_hit(source="account/password.md", category="general")]
     return mock
 
 
 @pytest.fixture
 def llm() -> Mock:
     mock = Mock(spec=LLMProvider)
-    mock.generate.return_value = make_result()
+    mock.generate.return_value = make_llm_result()
     return mock
 
 
@@ -155,9 +123,9 @@ def test_only_relevant_and_cited_sources_returned(
     chat_request: ChatRequest,
 ) -> None:
     retrieval.retrieve.return_value = [
-        make_hit("excluded.md", distance=0.3),
-        make_hit("password.md", distance=0.2),
-        make_hit("refund.md", distance=0.1),
+        make_hit(source="excluded.md", distance=0.3),
+        make_hit(source="password.md", distance=0.2),
+        make_hit(source="refund.md", distance=0.1),
     ]
 
     service = make_service(retrieval, llm, max_distance=0.2)
@@ -179,8 +147,8 @@ def test_only_relevant_and_cited_sources_returned(
     "hits,max_tokens",
     [
         ([], 2000),
-        ([make_hit("irrelevant.md", distance=0.9)], 2000),
-        ([make_hit("large.md")], 1),
+        ([make_hit(source="irrelevant.md", distance=0.9)], 2000),
+        ([make_hit(source="large.md")], 1),
     ],
     ids=["empty-retrieval", "irrelevant", "token-budget"],
 )
@@ -216,7 +184,7 @@ def test_rejected_answer(
     answer: str,
     status: LLMStatus,
 ) -> None:
-    llm.generate.return_value = make_result(answer, status)
+    llm.generate.return_value = make_llm_result(answer, status)
 
     response = service.generate_answer(chat_request)
 
@@ -231,10 +199,10 @@ def test_excluded_source_cannot_be_cited(
     chat_request: ChatRequest,
 ) -> None:
     retrieval.retrieve.return_value = [
-        make_hit("password.md"),
-        make_hit("excluded.md", distance=0.9),
+        make_hit(source="password.md"),
+        make_hit(source="excluded.md", distance=0.9),
     ]
-    llm.generate.return_value = make_result("Fake answer. [Source 2]")
+    llm.generate.return_value = make_llm_result("Fake answer. [Source 2]")
 
     response = service.generate_answer(chat_request)
 
@@ -295,14 +263,14 @@ def test_requests_do_not_share_sources(
     llm: Mock,
 ) -> None:
     retrieval.retrieve.side_effect = [
-        [make_hit("password.md")],
-        [make_hit("refund.md")],
+        [make_hit(source="password.md")],
+        [make_hit(source="refund.md")],
         [],
     ]
 
     llm.generate.side_effect = [
-        make_result("Reset password. [Source 1]"),
-        make_result("Refund policy. [Source 1]"),
+        make_llm_result("Reset password. [Source 1]"),
+        make_llm_result("Refund policy. [Source 1]"),
     ]
 
     first = service.generate_answer(ChatRequest(message="Password"))

@@ -3,13 +3,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from supportops.ingestion.models import Chunk
 from supportops.services.exceptions import RetrievalError
 from supportops.services.retrieval import RetrievalService
 from supportops.storage.models import SearchHit
 from supportops.tools.exceptions import ToolExecutionError
 from supportops.tools.knowledge_search import KnowledgeSearchTool
 from supportops.tools.models import KnowledgeSearchArgs
+from tests.factories import make_hit
 
 
 @pytest.fixture
@@ -26,23 +26,11 @@ def tool(retrieval: Mock) -> KnowledgeSearchTool:
     )
 
 
-def make_hit(index: int, distance: float) -> SearchHit:
-    source = f"account/document_{index}.md"
-    content = f"Document content {index}"
-
-    return SearchHit(
-        chunk=Chunk(
-            chunk_id=f"{source}::0",
-            document_id=source,
-            title=f"Document {index}",
-            source=source,
-            category="account",
-            file_type="md",
-            content=content,
-            chunk_index=0,
-            start_char=0,
-            end_char=len(content),
-        ),
+def search_hit(index: int, distance: float) -> SearchHit:
+    return make_hit(
+        f"Document content {index}",
+        source=f"account/document_{index}.md",
+        title=f"Document {index}",
         distance=distance,
     )
 
@@ -104,7 +92,7 @@ def test_successful_search(
     tool: KnowledgeSearchTool,
     retrieval: Mock,
 ) -> None:
-    hit = make_hit(0, 0.1)
+    hit = search_hit(0, 0.1)
     retrieval.retrieve.return_value = [hit]
 
     args = KnowledgeSearchArgs(query="  パスワードを変更したい  ")
@@ -126,9 +114,9 @@ def test_relevance_filtering_preserves_ranking(retrieval: Mock) -> None:
         max_distance=0.3,
     )
 
-    first = make_hit(0, 0.3)
-    excluded = make_hit(1, 0.4)
-    second = make_hit(2, 0.1)
+    first = search_hit(0, 0.3)
+    excluded = search_hit(1, 0.4)
+    second = search_hit(2, 0.1)
 
     hits = [first, excluded, second]
     retrieval.retrieve.return_value = hits
@@ -145,7 +133,7 @@ def test_relevance_filtering_preserves_ranking(retrieval: Mock) -> None:
     "hits",
     [
         [],
-        [make_hit(0, 0.61)],
+        [search_hit(0, 0.61)],
     ],
     ids=["empty-retrieval", "all-filtered-out"],
 )
@@ -206,8 +194,8 @@ def test_independent_calls_after_failure(
     tool: KnowledgeSearchTool,
     retrieval: Mock,
 ) -> None:
-    first = make_hit(0, 0.1)
-    second = make_hit(1, 0.2)
+    first = search_hit(0, 0.1)
+    second = search_hit(1, 0.2)
 
     retrieval.retrieve.side_effect = [
         [first],

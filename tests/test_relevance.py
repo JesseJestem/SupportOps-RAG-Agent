@@ -2,28 +2,8 @@ from typing import cast
 
 import pytest
 
-from supportops.ingestion.models import Chunk
 from supportops.retrieval.relevance import filter_relevant_hits
-from supportops.storage.models import SearchHit
-
-
-def make_hit(index: int, distance: float) -> SearchHit:
-    source = f"doc_{index}.md"
-
-    chunk = Chunk(
-        chunk_id=f"{source}::0",
-        document_id=source,
-        title="Test",
-        source=source,
-        category="general",
-        file_type="md",
-        content="Text",
-        chunk_index=0,
-        start_char=0,
-        end_char=4,
-    )
-
-    return SearchHit(chunk=chunk, distance=distance)
+from tests.factories import make_hit
 
 
 @pytest.mark.parametrize(
@@ -48,7 +28,10 @@ def test_filter_relevant_hits(
     threshold: float,
     expected_indices: list[int],
 ) -> None:
-    hits = [make_hit(i, distance) for i, distance in enumerate(distances)]
+    hits = [
+        make_hit("Text", source=f"doc_{i}.md", title="Test", distance=distance)
+        for i, distance in enumerate(distances)
+    ]
     original = [hit.model_dump() for hit in hits]
     expected = [hits[i] for i in expected_indices]
 

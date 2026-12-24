@@ -4,21 +4,8 @@ from pydantic import ValidationError
 from supportops.answers.models import AbstentionReason, AnswerDecision
 from supportops.answers.validator import ABSTENTION_MESSAGE, AnswerValidator
 from supportops.context.models import ContextResult
-from supportops.ingestion.models import Chunk
-from supportops.llm.models import LLMResult, LLMStatus
-from supportops.storage.models import SearchHit
-
-
-def make_result(
-    answer: str,
-    status: LLMStatus = "answered",
-) -> LLMResult:
-    return LLMResult(
-        answer=answer,
-        status=status,
-        model="test-model",
-        response_id="resp_test",
-    )
+from supportops.llm.models import LLMStatus
+from tests.factories import make_hit, make_llm_result
 
 
 @pytest.fixture
@@ -31,22 +18,11 @@ def context() -> ContextResult:
     source = "account/password_reset.md"
     content = "Reset your password in account settings."
 
-    chunk = Chunk(
-        chunk_id=f"{source}::0",
-        document_id=source,
-        title="Password Reset",
-        source=source,
-        category="account",
-        file_type="md",
-        content=content,
-        chunk_index=0,
-        start_char=0,
-        end_char=len(content),
-    )
+    hit = make_hit(content, source=source, title="Password Reset")
 
     return ContextResult(
         text=content,
-        selected_hits=[SearchHit(chunk=chunk, distance=0.1)],
+        selected_hits=[hit],
         token_count=10,
     )
 
@@ -56,7 +32,7 @@ def test_valid_answer_preserves_content_and_inputs(
     context: ContextResult,
 ) -> None:
     answer = "  Reset your password. [Source 1] Expiry is unspecified.\n"
-    result = make_result(answer)
+    result = make_llm_result(answer)
 
     original_result = result.model_dump()
     original_context = context.model_dump()
@@ -107,7 +83,7 @@ def test_abstention_decision(
     if not has_context:
         context = ContextResult(text="", selected_hits=[], token_count=0)
 
-    result = make_result(answer, status)
+    result = make_llm_result(answer, status)
 
     decision = validator.validate(result, context)
 
@@ -135,12 +111,12 @@ def test_consecutive_calls_are_independent(
     context: ContextResult,
 ) -> None:
     first = validator.validate(
-        make_result("Password reset. [Source 1]"),
+        make_llm_result("Password reset. [Source 1]"),
         context,
     )
 
     second = validator.validate(
-        make_result("Answer without citations."),
+        make_llm_result("Answer without citations."),
         context,
     )
 

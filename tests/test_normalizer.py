@@ -1,7 +1,7 @@
 import pytest
 
-from supportops.ingestion.models import Document
 from supportops.ingestion.normalizer import normalize_document, normalize_text
+from tests.factories import make_document
 
 
 def test_normalize_line_endings_and_outer_blank_lines() -> None:
@@ -38,14 +38,7 @@ def test_reject_empty_text(text: str) -> None:
 
 
 def test_normalize_document_preserves_metadata_and_original() -> None:
-    document = Document(
-        document_id="billing/refund.md",
-        title="Refund Policy",
-        content="\r\n# Refund\r\n\r\nWithin 14 days.\r\n",
-        source="billing/refund.md",
-        category="billing",
-        file_type="md",
-    )
+    document = make_document("\r\n# Refund\r\n\r\nWithin 14 days.\r\n")
     original = document.model_dump()
 
     normalized = normalize_document(document)

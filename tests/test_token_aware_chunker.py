@@ -7,21 +7,7 @@ from supportops.ingestion.chunker import (
     chunk_document_by_tokens,
     chunk_documents_by_tokens,
 )
-from supportops.ingestion.models import Document
-
-
-def make_document(
-    content: str,
-    document_id: str = "billing/refund.md",
-) -> Document:
-    return Document(
-        document_id=document_id,
-        title="Refund Policy",
-        source=document_id,
-        category="billing",
-        file_type="md",
-        content=content,
-    )
+from tests.factories import make_document
 
 
 @pytest.mark.parametrize(

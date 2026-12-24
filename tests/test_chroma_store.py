@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from supportops.ingestion.models import Chunk
 from supportops.storage.chroma_store import ChromaVectorStore
 from supportops.storage.models import SearchHit
+from tests.factories import make_chunk
 
 MODEL = "test-embedding-model"
 DIMENSIONS = 3
@@ -45,35 +46,13 @@ def store(client: ClientAPI, collection_name: str) -> ChromaVectorStore:
     return make_store(client, collection_name)
 
 
-def make_chunk(
-    document_id: str = "billing/refund.md",
-    index: int = 0,
-    content: str = "Refund policy",
-    category: str = "billing",
-) -> Chunk:
-    start = index * 100
-
-    return Chunk(
-        chunk_id=f"{document_id}::{index}",
-        document_id=document_id,
-        title="Test document",
-        source=document_id,
-        category=category,
-        file_type="md",
-        content=content,
-        chunk_index=index,
-        start_char=start,
-        end_char=start + len(content),
-    )
-
-
 @pytest.fixture
 def chunks() -> list[Chunk]:
     return [
         make_chunk(),
-        make_chunk(index=1, content="Refund processing time"),
+        make_chunk("Refund processing time", chunk_index=1, start_char=100),
         make_chunk(
-            document_id="account/password.md",
+            source="account/password.md",
             content="Password reset",
             category="account",
         ),
@@ -402,7 +381,7 @@ def test_storage_batching_and_prevalidation() -> None:
 
     store = make_store(cast(ClientAPI, client), "test_batch")
 
-    chunks = [make_chunk(index=i) for i in range(5)]
+    chunks = [make_chunk(chunk_index=i, start_char=i * 100) for i in range(5)]
     embeddings = [[1.0, 0.0, 0.0] for _ in chunks]
     ids = [chunk.chunk_id for chunk in chunks]
 

@@ -5,28 +5,24 @@ from supportops.citations.validator import (
     CitationValidator,
 )
 from supportops.context.models import ContextResult
-from supportops.ingestion.models import Chunk
 from supportops.storage.models import SearchHit
+from tests.factories import make_hit
 
 
 def make_context(*sources: str) -> ContextResult:
     hits: list[SearchHit] = []
 
     for index, source in enumerate(sources):
-        chunk = Chunk(
-            chunk_id=f"{source}::{index}",
-            document_id=source,
-            title="Test document",
-            source=source,
-            category="general",
-            file_type="md",
-            content="Text",
-            chunk_index=index,
-            start_char=index * 4,
-            end_char=index * 4 + 4,
+        hits.append(
+            make_hit(
+                "Text",
+                source=source,
+                title="Test document",
+                category="general",
+                chunk_index=index,
+                start_char=index * 4,
+            )
         )
-
-        hits.append(SearchHit(chunk=chunk, distance=0.1))
 
     return ContextResult(
         text="Test context" if hits else "",

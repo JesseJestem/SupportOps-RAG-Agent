@@ -5,7 +5,6 @@ import pytest
 from pydantic import ValidationError
 
 from supportops.context.models import ContextResult
-from supportops.ingestion.models import Chunk
 from supportops.prompts.builder import PromptBuilder
 from supportops.prompts.instructions import (
     SUPPORT_AGENT_INSTRUCTIONS,
@@ -13,6 +12,7 @@ from supportops.prompts.instructions import (
 )
 from supportops.prompts.models import PromptResult
 from supportops.storage.models import SearchHit
+from tests.factories import make_hit
 
 
 @pytest.fixture
@@ -26,20 +26,7 @@ def make_context(*contents: str) -> ContextResult:
     for index, content in enumerate(contents):
         source = f"account/document_{index}.md"
 
-        chunk = Chunk(
-            chunk_id=f"{source}::0",
-            document_id=source,
-            title="Test document",
-            category="account",
-            file_type="md",
-            source=source,
-            content=content,
-            chunk_index=0,
-            start_char=0,
-            end_char=len(content),
-        )
-
-        hits.append(SearchHit(chunk=chunk, distance=0.1))
+        hits.append(make_hit(content, source=source, title="Test document"))
 
     return ContextResult(
         text="\n\n".join(contents),

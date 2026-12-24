@@ -2,21 +2,8 @@ import pytest
 from pydantic import ValidationError
 
 from supportops.ingestion.chunker import chunk_document, chunk_documents
-from supportops.ingestion.models import Chunk, Document
-
-
-def make_document(
-    content: str,
-    document_id: str = "billing/refund.md",
-) -> Document:
-    return Document(
-        document_id=document_id,
-        title="Refund Policy",
-        source=document_id,
-        category="billing",
-        file_type="md",
-        content=content,
-    )
+from supportops.ingestion.models import Chunk
+from tests.factories import make_document
 
 
 @pytest.mark.parametrize(
