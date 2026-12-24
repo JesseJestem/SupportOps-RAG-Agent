@@ -167,10 +167,7 @@ def test_token_budget_boundaries(
 ) -> None:
     hits = [context_hit(chunk_index=i) for i in range(source_count)]
 
-    full_text = "\n\n".join(
-        expected_block(hit, i)
-        for i, hit in enumerate(hits, start=1)
-    )
+    full_text = "\n\n".join(expected_block(hit, i) for i, hit in enumerate(hits, start=1))
 
     budget = count_tokens(full_text) + budget_delta
 
@@ -183,8 +180,7 @@ def test_token_budget_boundaries(
 
     expected_hits = hits[:expected_count]
     expected_text = "\n\n".join(
-        expected_block(hit, i)
-        for i, hit in enumerate(expected_hits, start=1)
+        expected_block(hit, i) for i, hit in enumerate(expected_hits, start=1)
     )
 
     assert result.selected_hits == expected_hits

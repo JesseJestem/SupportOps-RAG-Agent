@@ -33,10 +33,7 @@ def test_recursive_loading_filters_and_orders_documents(tmp_path: Path) -> None:
 
     documents = load_documents(tmp_path)
 
-    assert [
-        (doc.document_id, doc.category, doc.file_type)
-        for doc in documents
-    ] == [
+    assert [(doc.document_id, doc.category, doc.file_type) for doc in documents] == [
         ("account/security/password.txt", "account", "txt"),
         ("billing.md", "general", "md"),
         ("overview.MD", "general", "md"),

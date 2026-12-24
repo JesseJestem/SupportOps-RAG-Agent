@@ -398,7 +398,4 @@ def test_storage_batching_and_prevalidation() -> None:
     expected_batches = [ids[:2], ids[2:4], ids[4:]]
 
     for operation in (collection.upsert, collection.delete):
-        assert [
-            call.kwargs["ids"]
-            for call in operation.call_args_list
-        ] == expected_batches
+        assert [call.kwargs["ids"] for call in operation.call_args_list] == expected_batches

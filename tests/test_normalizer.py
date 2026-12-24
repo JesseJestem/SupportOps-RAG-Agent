@@ -20,13 +20,7 @@ def test_unicode_nfc_normalization() -> None:
 
 
 def test_preserve_markdown_and_significant_whitespace() -> None:
-    markdown = (
-        "    code  \n"
-        "  \n"
-        "# Refund\n\n"
-        "- First  \n"
-        "\tSecond  "
-    )
+    markdown = "    code  \n  \n# Refund\n\n- First  \n\tSecond  "
 
     assert normalize_text(f"\n{markdown}\n\n") == markdown
 

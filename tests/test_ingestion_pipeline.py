@@ -103,10 +103,7 @@ def stored_contents(store: ChromaVectorStore) -> dict[str, str]:
         top_k=max(1, store.count()),
     )
 
-    return {
-        hit.chunk.chunk_id: hit.chunk.content
-        for hit in hits
-    }
+    return {hit.chunk.chunk_id: hit.chunk.content for hit in hits}
 
 
 @pytest.fixture
@@ -218,11 +215,15 @@ def test_ingestion_is_idempotent(
     first = pipeline.ingest(root)
     second = pipeline.ingest(root)
 
-    assert first == second == IngestionResult(
-        documents_processed=2,
-        chunks_upserted=2,
-        stale_chunks_deleted=0,
-        total_chunks=2,
+    assert (
+        first
+        == second
+        == IngestionResult(
+            documents_processed=2,
+            chunks_upserted=2,
+            stale_chunks_deleted=0,
+            total_chunks=2,
+        )
     )
 
     assert store.count() == 2

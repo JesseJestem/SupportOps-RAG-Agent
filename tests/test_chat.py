@@ -37,9 +37,7 @@ def test_chat_response(
         "sources": ["Source 1: account/password_reset.md"],
     }
 
-    chat_service.generate_answer.assert_called_once_with(
-        ChatRequest(message=message, top_k=top_k)
-    )
+    chat_service.generate_answer.assert_called_once_with(ChatRequest(message=message, top_k=top_k))
 
 
 def test_chat_normalizes_request(

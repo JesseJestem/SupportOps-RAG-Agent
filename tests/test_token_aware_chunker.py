@@ -66,10 +66,7 @@ def test_skip_whitespace_only_windows() -> None:
         chunk_overlap=0,
     )
 
-    assert [
-        (chunk.chunk_index, chunk.start_char, chunk.content)
-        for chunk in chunks
-    ] == [
+    assert [(chunk.chunk_index, chunk.start_char, chunk.content) for chunk in chunks] == [
         (0, 0, "ABCD"),
         (1, 8, "EFGH"),
     ]
@@ -96,10 +93,7 @@ def test_dynamic_overlap_preserves_progress() -> None:
         assert current.start_char > previous.start_char
         assert actual_overlap == min(overlap, len(previous.content) // 2)
 
-    assert any(
-        previous.end_char > current.start_char
-        for previous, current in pairwise(chunks)
-    )
+    assert any(previous.end_char > current.start_char for previous, current in pairwise(chunks))
 
 
 def test_single_character_exceeds_token_budget() -> None:
@@ -147,10 +141,7 @@ def test_batch_preserves_metadata_and_stable_ids() -> None:
         chunk_overlap=1,
     )
 
-    assert [
-        (chunk.chunk_id, chunk.chunk_index, chunk.content)
-        for chunk in chunks
-    ] == [
+    assert [(chunk.chunk_id, chunk.chunk_index, chunk.content) for chunk in chunks] == [
         ("billing/first.md::0", 0, "ABCD"),
         ("billing/first.md::1", 1, "DEF"),
         ("billing/second.md::0", 0, "ABC"),

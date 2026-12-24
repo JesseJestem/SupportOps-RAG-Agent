@@ -288,9 +288,7 @@ def test_refusal(provider: OpenAIAgentProvider, client: Mock, prompt: PromptResu
         provider.start(prompt)
 
 
-def test_raw_arguments(
-    provider: OpenAIAgentProvider, client: Mock, prompt: PromptResult
-) -> None:
+def test_raw_arguments(provider: OpenAIAgentProvider, client: Mock, prompt: PromptResult) -> None:
     raw = "  {invalid json  "
     call = make_function_call(arguments=raw, status=None)
     client.responses.create.return_value = make_response([call])
@@ -326,9 +324,7 @@ def make_output(call_id: str) -> AgentToolOutput:
     return AgentToolOutput(call_id=call_id, output='{"results":[]}')
 
 
-def test_multiple_rounds(
-    provider: OpenAIAgentProvider, client: Mock, prompt: PromptResult
-) -> None:
+def test_multiple_rounds(provider: OpenAIAgentProvider, client: Mock, prompt: PromptResult) -> None:
     reasoning = make_reasoning()
     first = make_function_call(call_id="A")
     second = make_function_call(call_id="B", arguments='{"query":"refund"}').model_copy(
@@ -376,9 +372,7 @@ def test_multiple_rounds(
 
 
 @pytest.fixture
-def pending(
-    provider: OpenAIAgentProvider, client: Mock, prompt: PromptResult
-) -> AgentToolRequest:
+def pending(provider: OpenAIAgentProvider, client: Mock, prompt: PromptResult) -> AgentToolRequest:
     client.responses.create.return_value = make_response([make_function_call()])
     step = provider.start(prompt)
     assert isinstance(step, AgentToolRequest)

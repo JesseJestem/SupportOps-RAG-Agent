@@ -235,9 +235,7 @@ def test_generation_preserves_answer_and_metadata(
         total_tokens=120,
     )
 
-    message = make_message(
-        json.dumps({"answer": answer, "status": status}, ensure_ascii=False)
-    )
+    message = make_message(json.dumps({"answer": answer, "status": status}, ensure_ascii=False))
 
     create.return_value = make_response(
         output=[reasoning, message],
@@ -367,11 +365,7 @@ def test_refusal_takes_priority_over_output_text(
         [make_message(role="user")],
         [make_message(status="incomplete")],
         [make_message().model_copy(update={"content": []})],
-        [
-            make_message().model_copy(
-                update={"content": make_message().content * 2}
-            )
-        ],
+        [make_message().model_copy(update={"content": make_message().content * 2})],
         [make_message("   ")],
         [
             ResponseFunctionToolCall.model_construct(

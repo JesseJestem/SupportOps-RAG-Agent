@@ -41,8 +41,7 @@ def make_response(
         object="list",
         model=MODEL,
         data=[
-            Embedding(object="embedding", index=index, embedding=vector)
-            for index, vector in items
+            Embedding(object="embedding", index=index, embedding=vector) for index, vector in items
         ],
         usage=Usage(prompt_tokens=10, total_tokens=10),
     )

@@ -33,12 +33,8 @@ def test_chunk_boundaries(
 
     chunks = chunk_document(document, chunk_size=4, chunk_overlap=overlap)
 
-    assert [
-        (chunk.start_char, chunk.end_char, chunk.content)
-        for chunk in chunks
-    ] == [
-        (start, end, content[start:end])
-        for start, end in expected_ranges
+    assert [(chunk.start_char, chunk.end_char, chunk.content) for chunk in chunks] == [
+        (start, end, content[start:end]) for start, end in expected_ranges
     ]
 
     assert document.model_dump() == original
@@ -50,8 +46,7 @@ def test_skip_whitespace_only_chunks() -> None:
     chunks = chunk_document(document, chunk_size=4, chunk_overlap=0)
 
     assert [
-        (chunk.chunk_index, chunk.start_char, chunk.end_char, chunk.content)
-        for chunk in chunks
+        (chunk.chunk_index, chunk.start_char, chunk.end_char, chunk.content) for chunk in chunks
     ] == [
         (0, 0, 4, "ABCD"),
         (1, 8, 12, "EFGH"),
@@ -66,10 +61,7 @@ def test_chunk_documents_preserves_metadata_and_ids() -> None:
 
     chunks = chunk_documents(documents, chunk_size=4, chunk_overlap=2)
 
-    assert [
-        (chunk.chunk_id, chunk.chunk_index, chunk.content)
-        for chunk in chunks
-    ] == [
+    assert [(chunk.chunk_id, chunk.chunk_index, chunk.content) for chunk in chunks] == [
         ("billing/first.md::0", 0, "ABCD"),
         ("billing/first.md::1", 1, "CDEF"),
         ("billing/second.md::0", 0, "ABC"),
