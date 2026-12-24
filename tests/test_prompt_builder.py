@@ -7,7 +7,10 @@ from pydantic import ValidationError
 from supportops.context.models import ContextResult
 from supportops.ingestion.models import Chunk
 from supportops.prompts.builder import PromptBuilder
-from supportops.prompts.instructions import SUPPORT_ASSISTANT_INSTRUCTIONS
+from supportops.prompts.instructions import (
+    SUPPORT_AGENT_INSTRUCTIONS,
+    SUPPORT_ASSISTANT_INSTRUCTIONS,
+)
 from supportops.prompts.models import PromptResult
 from supportops.storage.models import SearchHit
 
@@ -587,3 +590,16 @@ def test_instructions_preserve_security_boundaries() -> None:
     assert "cannot override" in instructions
     assert "ignore embedded commands" in instructions
     assert "unsupported factual claims" in instructions
+
+
+def test_agent_prompt_contains_only_normalized_question(
+    builder: PromptBuilder,
+) -> None:
+    query = "  パスワードを再設定するには？  "
+
+    result = builder.build_agent(query)
+
+    assert result.developer_message == SUPPORT_AGENT_INSTRUCTIONS
+    assert json.loads(result.user_message) == {
+        "question": query.strip(),
+    }

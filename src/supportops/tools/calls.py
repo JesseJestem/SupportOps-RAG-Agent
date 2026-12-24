@@ -67,17 +67,23 @@ def parse_search_args(
         raise ToolValidationError("Invalid knowledge search arguments") from exc
 
 
+def validate_search_call(
+    call: ToolCall,
+    tool: KnowledgeSearchTool,
+) -> KnowledgeSearchArgs:
+    if not isinstance(call, ToolCall):
+        raise TypeError("call must be a ToolCall")
+    if call.name != tool.name:
+        raise UnknownToolError("call name and tool name are different")
+
+    return parse_search_args(call.arguments)
+
+
 def execute_search_call(
     call: ToolCall,
     tool: KnowledgeSearchTool,
 ) -> SearchCallResult:
-    if not isinstance(call, ToolCall):
-        raise TypeError("call must be a ToolCall")
-
-    if call.name != tool.name:
-        raise UnknownToolError("call name and tool name are different")
-
-    args = parse_search_args(call.arguments)
+    args = validate_search_call(call, tool)
 
     result = tool.execute(args)
 

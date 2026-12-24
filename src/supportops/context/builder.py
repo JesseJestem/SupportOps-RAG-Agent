@@ -69,6 +69,37 @@ class ContextBuilder:
             token_count=token_count,
         )
 
+    def extend(
+        self,
+        context: ContextResult,
+        hits: list[SearchHit],
+    ) -> ContextResult:
+        if not isinstance(context, ContextResult):
+            raise TypeError("context must be a ContextResult")
+
+        combined_hits = [*context.selected_hits, *hits]
+
+        updated_context = self.build(hits=combined_hits)
+
+        previous_count = len(context.selected_hits)
+
+        if updated_context.selected_hits[:previous_count] != context.selected_hits:
+            raise ValueError("Previously selected hits must be preserved")
+        if not updated_context.text.startswith(context.text):
+            raise ValueError("Previous context text must be preserved")
+
+        return updated_context
+
+    @staticmethod
+    def get_added_text(
+        previous: ContextResult,
+        updated: ContextResult,
+    ) -> str:
+        if not updated.text.startswith(previous.text):
+            raise ValueError("Previous context text must be preserved")
+
+        return updated.text[len(previous.text) :].removeprefix("\n\n")
+
     def _format_hit(
         self,
         hit: SearchHit,
