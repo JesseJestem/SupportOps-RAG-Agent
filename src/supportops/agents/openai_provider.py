@@ -36,7 +36,7 @@ class OpenAIAgentProvider:
         client: OpenAI,
         model: str,
         reasoning_effort: ReasoningEffort,
-        tool_definition: dict[str, object],
+        tool_definitions: list[dict[str, object]],
         max_output_tokens: int = 512,
     ) -> None:
         if not isinstance(model, str):
@@ -55,46 +55,72 @@ class OpenAIAgentProvider:
         if max_output_tokens <= 0:
             raise ValueError("max_output_tokens must be a positive integer")
 
-        if not isinstance(tool_definition, dict):
-            raise TypeError("tool_definition must be a dictionary")
-        for field in ("type", "name", "parameters", "strict"):
-            if field not in tool_definition:
-                raise ValueError(f"Missing tool_definition.{field}")
-        if not isinstance(tool_definition["type"], str):
-            raise TypeError("tool_definition.type must be a string")
-        if tool_definition["type"] != "function":
-            raise ValueError("tool_definition.type must be 'function'")
-        name = tool_definition["name"]
-        if not isinstance(name, str):
-            raise TypeError("tool_definition.name must be a string")
-        if not name or name != name.strip():
-            raise ValueError("Invalid tool_definition.name")
-        if "description" in tool_definition and not isinstance(tool_definition["description"], str):
-            raise TypeError("tool_definition.description must be a string")
-        if not isinstance(tool_definition["parameters"], dict):
-            raise TypeError("tool_definition.parameters must be a dictionary")
-        if not isinstance(tool_definition["strict"], bool):
-            raise TypeError("tool_definition.strict must be a boolean")
-        if tool_definition["strict"] is not True:
-            raise ValueError("tool_definition.strict must be True")
+        if not isinstance(tool_definitions, list):
+            raise TypeError("tool_definitions must be a list")
+
+        if not tool_definitions:
+            raise ValueError("At least one tool definition is required")
+
+        validated_tools: dict[str, FunctionToolParam] = {}
+
+        for definition in tool_definitions:
+            tool = self._build_tool_definition(definition)
+
+            name = tool["name"]
+
+            if name in validated_tools:
+                raise ValueError(f"Duplicate tool name: {name}")
+
+            validated_tools[name] = tool
 
         self._client = client
         self._model = normalized_model
         self._reasoning_effort = reasoning_effort
-        self._tool_definition = deepcopy(tool_definition)
+        self._tool_definitions = validated_tools
         self._max_output_tokens = max_output_tokens
 
-    def _build_tool_definition(self) -> FunctionToolParam:
-        name = self._tool_definition["name"]
-        parameters = self._tool_definition["parameters"]
-        description = self._tool_definition.get("description")
+    @staticmethod
+    def _build_tool_definition(
+        definition: dict[str, object],
+    ) -> FunctionToolParam:
+        if not isinstance(definition, dict):
+            raise TypeError("tool_definition must be a dictionary")
+
+        for field in ("type", "name", "parameters", "strict"):
+            if field not in definition:
+                raise ValueError(f"Missing tool_definition.{field}")
+
+        tool_type = definition["type"]
+        name = definition["name"]
+        parameters = definition["parameters"]
+        strict = definition["strict"]
+        description = definition.get("description")
+
+        if not isinstance(tool_type, str):
+            raise TypeError("tool_definition.type must be a string")
+
+        if tool_type != "function":
+            raise ValueError("tool_definition.type must be 'function'")
 
         if not isinstance(name, str):
-            raise TypeError("Invalid tool_definition.name")
-        if not isinstance(parameters, dict):
-            raise TypeError("Invalid tool_definition.parameters")
+            raise TypeError("tool_definition.name must be a string")
 
-        definition: FunctionToolParam = {
+        if not name or name != name.strip():
+            raise ValueError("Invalid tool_definition.name")
+
+        if not isinstance(parameters, dict):
+            raise TypeError("tool_definition.parameters must be a dictionary")
+
+        if not isinstance(strict, bool):
+            raise TypeError("tool_definition.strict must be a boolean")
+
+        if not strict:
+            raise ValueError("tool_definition.strict must be True")
+
+        if "description" in definition and not isinstance(description, str):
+            raise TypeError("tool_definition.description must be a string")
+
+        result: FunctionToolParam = {
             "type": "function",
             "name": name,
             "parameters": deepcopy(parameters),
@@ -102,9 +128,9 @@ class OpenAIAgentProvider:
         }
 
         if isinstance(description, str):
-            definition["description"] = description
+            result["description"] = description
 
-        return definition
+        return result
 
     @staticmethod
     def _build_initial_input(prompt: PromptResult) -> ResponseInputParam:
@@ -127,13 +153,13 @@ class OpenAIAgentProvider:
         input_items: ResponseInputParam,
     ) -> Response:
         schema = GeneratedAnswer.model_json_schema()
-        tool_definition = self._build_tool_definition()
+        tools = deepcopy(list(self._tool_definitions.values()))
 
         try:
             return self._client.responses.create(
                 model=self._model,
                 input=input_items,
-                tools=[tool_definition],
+                tools=tools,
                 tool_choice="auto",
                 parallel_tool_calls=False,
                 max_output_tokens=self._max_output_tokens,
@@ -178,7 +204,7 @@ class OpenAIAgentProvider:
         input_items: ResponseInputParam,
         item: ResponseFunctionToolCall,
     ) -> AgentToolRequest:
-        if item.name != self._tool_definition["name"]:
+        if item.name not in self._tool_definitions:
             raise LLMResponseError("Unexpected tool name")
 
         if item.status not in (None, "completed"):
@@ -360,7 +386,7 @@ class OpenAIAgentProvider:
             or saved_call.get("call_id") != request.call.call_id
             or saved_call.get("name") != request.call.name
             or saved_call.get("arguments") != request.call.arguments
-            or request.call.name != self._tool_definition["name"]
+            or request.call.name not in self._tool_definitions
         ):
             raise LLMResponseError("Continuation does not match tool request")
 
