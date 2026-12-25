@@ -1,3 +1,4 @@
+from supportops.actions.models import PendingAction
 from supportops.agents.models import (
     AgentFinalAnswer,
     AgentToolOutput,
@@ -7,7 +8,11 @@ from supportops.answers.models import AnswerDecision
 from supportops.answers.validator import AnswerValidator
 from supportops.context.builder import ContextBuilder
 from supportops.prompts.builder import PromptBuilder
-from supportops.tools.calls import validate_search_call
+from supportops.tools.calls import (
+    CREATE_SUPPORT_TICKET_NAME,
+    validate_search_call,
+    validate_ticket_call,
+)
 from supportops.tools.knowledge_search import KnowledgeSearchTool
 
 
@@ -40,7 +45,7 @@ class AgentLoop:
         self._max_steps = max_steps
         self._max_tool_calls = max_tool_calls
 
-    def run(self, query: str) -> AnswerDecision:
+    def run(self, query: str) -> AnswerDecision | PendingAction:
         prompt = self._prompt_builder.build_agent(query=query)
         context = self._context_builder.build(hits=[])
 
@@ -66,6 +71,14 @@ class AgentLoop:
             if tool_call_count >= self._max_tool_calls:
                 return self._answer_validator.abstain(
                     reason="tool_call_limit_reached",
+                )
+
+            if step.call.name == CREATE_SUPPORT_TICKET_NAME:
+                ticket_args = validate_ticket_call(step.call)
+
+                return PendingAction(
+                    call_id=step.call.call_id,
+                    arguments=ticket_args,
                 )
 
             args = validate_search_call(

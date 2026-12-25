@@ -30,7 +30,7 @@ from supportops.llm.exceptions import (
 from supportops.llm.models import GeneratedAnswer, TokenUsage
 from supportops.prompts.models import PromptResult
 from supportops.services.retrieval import RetrievalService
-from supportops.tools.calls import search_definition
+from supportops.tools.calls import search_definition, ticket_definition
 from supportops.tools.knowledge_search import KnowledgeSearchTool
 
 TEST_MODEL = "test-model"
@@ -59,7 +59,7 @@ def provider(
         client=client,
         model=f"  {TEST_MODEL}  ",
         reasoning_effort="low",
-        tool_definition=definition,
+        tool_definitions=[definition],
         max_output_tokens=1024,
     )
 
@@ -194,7 +194,7 @@ def test_invalid_tool_definition(
     error: type[Exception],
 ) -> None:
     with pytest.raises(error):
-        OpenAIAgentProvider(client, TEST_MODEL, "low", {**definition, **change})
+        OpenAIAgentProvider(client, TEST_MODEL, "low", [{**definition, **change}])
 
 
 @pytest.mark.parametrize(
@@ -209,7 +209,7 @@ def test_invalid_settings(
     error: type[Exception],
 ) -> None:
     with pytest.raises(error):
-        OpenAIAgentProvider(client, model, "low", definition, max_output_tokens=limit)
+        OpenAIAgentProvider(client, model, "low", [definition], max_output_tokens=limit)
 
 
 def test_invalid_prompt(provider: OpenAIAgentProvider, client: Mock) -> None:
@@ -445,3 +445,73 @@ def test_independent_requests(
     provider.continue_with_tool_output(pending, make_output(pending.call.call_id))
     resumed = client.responses.create.call_args.kwargs["input"]
     assert resumed[:-1] == json.loads(pending.continuation)
+
+
+def test_provider_supports_multiple_tools(
+    client: Mock,
+    definition: dict[str, object],
+    prompt: PromptResult,
+) -> None:
+    ticket = ticket_definition()
+
+    provider = OpenAIAgentProvider(
+        client=client,
+        model=TEST_MODEL,
+        reasoning_effort="low",
+        tool_definitions=[definition, ticket],
+    )
+
+    function_call = make_function_call().model_copy(
+        update={
+            "name": "create_support_ticket",
+            "arguments": json.dumps(
+                {
+                    "title": "Account recovery",
+                    "description": "Cannot access account.",
+                }
+            ),
+        }
+    )
+
+    client.responses.create.return_value = make_response([function_call])
+
+    step = provider.start(prompt)
+
+    assert isinstance(step, AgentToolRequest)
+    assert step.call.name == "create_support_ticket"
+    assert step.call.arguments == function_call.arguments
+
+    kwargs = client.responses.create.call_args.kwargs
+
+    assert kwargs["tools"] == [definition, ticket]
+    assert kwargs["parallel_tool_calls"] is False
+
+
+def test_duplicate_tool_names_are_rejected(
+    client: Mock,
+    definition: dict[str, object],
+) -> None:
+    duplicate = {
+        **definition,
+        "description": "Another tool with the same name.",
+    }
+
+    with pytest.raises(ValueError, match="Duplicate tool name"):
+        OpenAIAgentProvider(
+            client=client,
+            model=TEST_MODEL,
+            reasoning_effort="low",
+            tool_definitions=[definition, duplicate],
+        )
+
+
+def test_empty_tool_definitions_are_rejected(
+    client: Mock,
+) -> None:
+    with pytest.raises(ValueError, match="At least one tool definition"):
+        OpenAIAgentProvider(
+            client=client,
+            model=TEST_MODEL,
+            reasoning_effort="low",
+            tool_definitions=[],
+        )
