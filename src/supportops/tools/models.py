@@ -14,6 +14,26 @@ SearchQuery = Annotated[
     ),
 ]
 
+TicketTitle = Annotated[
+    str,
+    StringConstraints(
+        strict=True,
+        strip_whitespace=True,
+        min_length=1,
+        max_length=150,
+    ),
+]
+
+TicketDescription = Annotated[
+    str,
+    StringConstraints(
+        strict=True,
+        strip_whitespace=True,
+        min_length=1,
+        max_length=2000,
+    ),
+]
+
 
 class ToolCall(BaseModel):
     model_config = ConfigDict(
@@ -59,3 +79,14 @@ class KnowledgeSearchResult(BaseModel):
 
     query: SearchQuery
     hits: list[SearchHit]
+
+
+class CreateSupportTicketArgs(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        frozen=True,
+    )
+
+    title: TicketTitle
+    description: TicketDescription

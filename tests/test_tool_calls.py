@@ -6,11 +6,14 @@ from pydantic import ValidationError
 
 from supportops.services.retrieval import RetrievalService
 from supportops.tools.calls import (
+    CREATE_SUPPORT_TICKET_NAME,
     MAX_TOOL_ARGUMENT_BYTES,
     execute_search_call,
     parse_search_args,
     search_definition,
+    ticket_definition,
     validate_search_call,
+    validate_ticket_call,
 )
 from supportops.tools.exceptions import (
     ToolExecutionError,
@@ -18,7 +21,11 @@ from supportops.tools.exceptions import (
     UnknownToolError,
 )
 from supportops.tools.knowledge_search import KnowledgeSearchTool
-from supportops.tools.models import KnowledgeSearchArgs, ToolCall
+from supportops.tools.models import (
+    CreateSupportTicketArgs,
+    KnowledgeSearchArgs,
+    ToolCall,
+)
 
 
 @pytest.fixture
@@ -218,3 +225,66 @@ def test_execution_errors_propagate(
         execute_search_call(make_call('{"query":"refund"}'), tool)
 
     assert exc_info.value is error
+
+
+def test_ticket_definition() -> None:
+    definition = ticket_definition()
+    schema = CreateSupportTicketArgs.model_json_schema()
+
+    assert definition["type"] == "function"
+    assert definition["name"] == "create_support_ticket"
+    assert definition["strict"] is True
+    assert definition["parameters"] == schema
+
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"title", "description"}
+    assert set(schema["properties"]) == {"title", "description"}
+
+
+def test_validate_ticket_call() -> None:
+    call = make_call(
+        raw=('{"title":"  Account recovery  ","description":"  I lost access to my email.  "}'),
+        name=CREATE_SUPPORT_TICKET_NAME,
+    )
+
+    args = validate_ticket_call(call)
+
+    assert args == CreateSupportTicketArgs(
+        title="Account recovery",
+        description="I lost access to my email.",
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"title":"   ","description":"Account issue"}',
+        '{"title":"Account issue"}',
+        '{"title":"Help","description":"Issue","confirmed":true}',
+        '{"title":"Help","description":"Issue","user_id":"another_user"}',
+    ],
+    ids=[
+        "blank-title",
+        "missing-description",
+        "injected-confirmation",
+        "injected-user-id",
+    ],
+)
+def test_invalid_ticket_arguments(raw: str) -> None:
+    call = make_call(
+        raw=raw,
+        name=CREATE_SUPPORT_TICKET_NAME,
+    )
+
+    with pytest.raises(ToolValidationError):
+        validate_ticket_call(call)
+
+
+def test_ticket_call_rejects_wrong_tool_before_parsing() -> None:
+    call = make_call(
+        raw="{invalid-json",
+        name="search_knowledge_base",
+    )
+
+    with pytest.raises(UnknownToolError):
+        validate_ticket_call(call)
