@@ -33,6 +33,7 @@ class AppConfig(BaseModel):
     )
 
     chroma_path: Path = Path(".chroma")
+    actions_db_path: Path = Path(".supportops/actions.db")
     collection_name: NonEmptyStr = "supportops_knowledge_base"
 
     embedding_model: NonEmptyStr = "text-embedding-3-small"
