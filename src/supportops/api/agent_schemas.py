@@ -3,6 +3,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from supportops.actions.models import StoredAction
+from supportops.answers.models import AnswerDecision
 from supportops.tools.models import TicketDescription, TicketTitle
 
 NonBlankText = Annotated[
@@ -67,3 +69,33 @@ class TicketCreatedResponse(_AgentSchema):
 class ActionCancelledResponse(_AgentSchema):
     kind: Literal["action_cancelled"]
     action_id: UUID
+
+
+def to_agent_chat_response(
+    result: AnswerDecision | StoredAction,
+) -> AgentChatResponse:
+    if isinstance(result, StoredAction):
+        if result.status != "pending":
+            raise ValueError("Only pending actions can be returned as confirmation previews")
+
+        return PendingActionResponse(
+            kind="pending_action",
+            action_id=result.action_id,
+            tool_name=result.tool_name,
+            title=result.arguments.title,
+            description=result.arguments.description,
+            expires_at=result.expires_at,
+        )
+
+    if result.abstention_reason is not None:
+        return AgentAbstentionResponse(
+            kind="abstention",
+            answer=result.answer,
+            sources=result.sources,
+        )
+
+    return AgentAnswerResponse(
+        kind="answer",
+        answer=result.answer,
+        sources=result.sources,
+    )
