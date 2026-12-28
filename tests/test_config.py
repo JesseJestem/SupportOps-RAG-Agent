@@ -118,3 +118,50 @@ def test_configuration_does_not_expose_api_key(
     assert "api_key" not in config.model_dump()
     assert "OPENAI_API_KEY" not in config.model_dump()
     assert "fake-test-api-key" not in config.model_dump_json()
+
+
+def test_demo_tokens_are_loaded_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SUPPORTOPS_DEMO_TOKEN", "test-demo-token")
+    monkeypatch.setenv("SUPPORTOPS_READONLY_TOKEN", "test-readonly-token")
+
+    config = AppConfig.from_env()
+
+    assert config.demo_token is not None
+    assert config.readonly_token is not None
+    assert config.demo_token.get_secret_value() == "test-demo-token"
+    assert config.readonly_token.get_secret_value() == "test-readonly-token"
+
+
+def test_duplicate_demo_tokens_are_rejected() -> None:
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate(
+            {
+                "demo_token": "same-token",
+                "readonly_token": "same-token",
+            }
+        )
+
+
+def test_invalid_demo_token_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate(
+            {
+                "demo_token": "invalid token",
+            }
+        )
+
+
+def test_demo_tokens_are_excluded_from_serialization() -> None:
+    config = AppConfig.model_validate(
+        {
+            "demo_token": "test-demo-token",
+            "readonly_token": "test-readonly-token",
+        }
+    )
+
+    serialized = config.model_dump()
+
+    assert "demo_token" not in serialized
+    assert "readonly_token" not in serialized

@@ -4,8 +4,9 @@ from typing import NamedTuple
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import SecretStr
 
-from supportops.bootstrap import build_chat_service
+from supportops.bootstrap import build_chat_service, build_services
 from supportops.config import AppConfig
 from supportops.context.builder import ContextBuilder
 from supportops.embeddings.openai_provider import OpenAIEmbeddingProvider
@@ -23,6 +24,7 @@ class BootstrapMocks(NamedTuple):
 def config(tmp_path: Path) -> AppConfig:
     return AppConfig(
         chroma_path=tmp_path / "chroma",
+        actions_db_path=tmp_path / "actions" / "actions.db",
         collection_name="test_collection",
         llm_model="test-model",
         reasoning_effort="medium",
@@ -226,3 +228,29 @@ def test_chroma_without_close_method(
         assert isinstance(service, ChatService)
 
     mocks.openai.return_value.__exit__.assert_called_once()
+
+
+def test_build_services_without_tokens(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    with build_services(config) as services:
+        assert isinstance(services.chat, ChatService)
+        assert services.agent_chat is None
+        assert services.actions is None
+
+    assert not config.actions_db_path.exists()
+
+
+def test_build_services_with_token(
+    config: AppConfig,
+    mocks: BootstrapMocks,
+) -> None:
+    config = config.model_copy(
+        update={"readonly_token": SecretStr("test-readonly-token")},
+    )
+
+    with build_services(config) as services:
+        assert services.agent_chat is not None
+        assert services.actions is not None
+        assert config.actions_db_path.is_file()
