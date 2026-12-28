@@ -17,7 +17,7 @@ def create_app(
     *,
     service_factory: ServiceFactory = build_chat_service,
 ) -> FastAPI:
-    app_config = config if config is not None else AppConfig()
+    app_config = config if config is not None else AppConfig.from_env()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -33,6 +33,8 @@ def create_app(
         title="SupportOps RAG Agent",
         lifespan=lifespan,
     )
+
+    app.state.config = app_config
 
     app.include_router(health_router)
     app.include_router(chat_router)
