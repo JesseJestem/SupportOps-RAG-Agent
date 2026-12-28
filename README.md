@@ -1,8 +1,16 @@
 # SupportOps RAG Agent
 
-SupportOps answers SaaS support questions using a knowledge base of fictional help documents. If the answer lacks a valid citation to a retrieved document in the model’s context, the API abstains.
+SupportOps answers SaaS support questions from a fictional knowledge base. The agent can search again when evidence is missing or prepare a support ticket for review. Only an explicit confirmation writes a mock ticket to SQLite.
 
-**Status** · v0.3.0 supports indexing and chat with citations. Development builds use GPT-6 Luna and automated CI. A standalone search tool is implemented but not connected to `/chat` yet. Ticket creation is planned.
+## API
+
+| Route | Behavior |
+|---|---|
+| `GET /health` | Check that the API is running. |
+| `POST /chat` | Retrieve once and return an answer with sources or an abstention. |
+| `POST /agent/chat` | Return an `answer`, `abstention` or `pending_action` in the `kind` field. |
+| `POST /actions/{action_id}/confirm` | Create a local ticket or return the same ticket on retry. |
+| `POST /actions/{action_id}/cancel` | Cancel a pending action. Repeated cancellation succeeds. |
 
 ## Example
 
@@ -32,28 +40,9 @@ Without usable evidence
 
 ## How it works
 
-```mermaid
-flowchart TD
-    I["Index documents offline"] --> V["Chroma index"]
-    V --> R["Retrieve top k chunks"]
-    Q["Question"] --> R
-    R --> D["Filter by cosine distance"]
-    D --> C["Build token-budgeted context"]
-    C -->|Empty| A["Abstain"]
-    C -->|Has evidence| L["Generate with LLM"]
-    L --> K{"Answered with valid citations?"}
-    K -->|Yes| S["Answer with sources"]
-    K -->|No| A
-```
+Both chat routes use the same Chroma index and citation checks. Basic chat skips generation when retrieval yields no usable evidence. The [agent loop](src/supportops/agents/loop.py) lets the model choose a tool within a limit of four model steps and three tool calls. Each search adds only new evidence and preserves existing citation numbers.
 
-## Key engineering decisions
-
-- Build the source list from selected chunks so labels inside document text cannot add sources. [Prompt builder](src/supportops/prompts/builder.py) · [Citation validator](src/supportops/citations/validator.py)
-- Skip generation when no chunks fit the context so the application avoids an unnecessary model request. [Chat service](src/supportops/services/chat.py)
-- Replace the whole answer when a citation fails validation or none is present. Removing a bad label would leave the claim in place. [Answer validator](src/supportops/answers/validator.py)
-- Upsert new chunks before deleting stale ones so the old data stays available if the first write fails. [Ingestion pipeline](src/supportops/ingestion/pipeline.py)
-- Define providers with Python protocols so tests can inject substitutes and avoid paid calls. [Embeddings](src/supportops/embeddings/provider.py) · [Generation](src/supportops/llm/provider.py)
-- Configure the generation model, reasoning effort and context encoding independently. [Configuration](src/supportops/config.py) · [Context builder](src/supportops/context/builder.py)
+The [action service](src/supportops/actions/service.py) checks permission before saving a proposal and again on confirmation. The [SQLite store](src/supportops/actions/store.py) checks ownership and commits the ticket and status change in one transaction. A unique constraint allows one ticket per action ID.
 
 ## Quickstart
 
@@ -65,7 +54,7 @@ cd SupportOps-RAG-Agent
 python -m venv .venv
 ```
 
-The `main` branch contains the stable release. To try the latest development changes, run `git switch dev` before installing dependencies.
+For the latest development build, run `git switch dev` before installing dependencies.
 
 On Linux or macOS, use `python3` if needed. Activate the environment and enter your API key at the hidden prompt. Indexing and live chat can incur charges.
 
@@ -85,19 +74,35 @@ export OPENAI_API_KEY
 echo
 ```
 
-**Both platforms** — run from the repository root so indexing and chat use the same database.
+**Both platforms**
+
+Run from the repository root. Copy [.env.example](.env.example) to `.env` if you want to use the agent. Keep the API key in your shell. Set `SUPPORTOPS_DEMO_TOKEN` in the file to a private random token. For a second identity with read-only access, set `SUPPORTOPS_READONLY_TOKEN` to a different value. Generate each value locally with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep the file out of Git.
+
+Without either token, the agent and action routes return 503. Basic chat and health remain available.
 
 ```bash
 python -m pip install -e ".[dev]"
 python -m supportops.cli
-python -m uvicorn supportops.main:app
+python -m uvicorn supportops.main:app --env-file .env
 ```
 
-In a second terminal, run this command. In Windows PowerShell use `curl.exe` in place of `curl`. Piping the body avoids quoting issues.
+Omit `--env-file .env` if you skipped the file.
 
-```bash
-echo '{"message":"How long does a password reset link last?"}' | curl -sS -H "Content-Type: application/json" --data-binary '@-' http://127.0.0.1:8000/chat
+## Try the agent
+
+Open [Swagger UI](http://127.0.0.1:8000/docs), select **Authorize** and enter the demo token without the Bearer prefix. Send these requests separately to `POST /agent/chat`.
+
+```json
+{"message":"How long does a password reset link last?"}
 ```
+
+Expect an answer with a citation to the reset guide.
+
+```json
+{"message":"Please create a support ticket. My password reset email never arrived."}
+```
+
+Review the proposed title and description. Copy the returned `action_id` into the confirm or cancel route and submit without a request body. Pending proposals expire after 15 minutes. No external help desk receives a ticket.
 
 ## Testing and CI
 
@@ -122,16 +127,15 @@ Retrieval and answer quality have yet to be measured. The cosine distance cutoff
 - The context budget excludes instructions, request framing and output tokens.
 - Local token counts are estimates and may differ from API usage.
 - Reindexing retains documents removed from disk.
-- The API has no authentication or authorization layer.
+- Demo tokens identify two fixed users. Anyone sharing a token shares its identity. `/chat` and `/health` are public.
 - Chat runs synchronously and has no end-to-end deadline.
 
 ## Roadmap
 
-1. Connect tool calls to a bounded agent loop and require confirmation for mock tickets.
-2. Publish a reproducible evaluation of retrieval, answers and abstention.
-3. Package the service with Docker and add structured logging.
-4. Host a demo with fictional data.
+1. Publish a reproducible evaluation of retrieval, answers and abstention.
+2. Package the service with Docker and add structured logging.
+3. Host a demo with fictional data.
 
 ## Tech stack
 
-Python, FastAPI, Pydantic, OpenAI Responses API (GPT-6 Luna on `dev`), Chroma, tiktoken, pytest, GitHub Actions · [Architecture](docs/architecture.md) · [Progress](PROGRESS.md) · [MIT license](LICENSE)
+Python, FastAPI, Pydantic, OpenAI Responses API (GPT-6 Luna), Chroma, tiktoken, pytest, GitHub Actions · [Architecture](docs/architecture.md) · [Progress](PROGRESS.md) · [MIT license](LICENSE)
