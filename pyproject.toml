@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 # Project metadata
 [project]
 name = "supportops-rag-agent"
-version = "0.3.0"
+version = "0.4.0"
 description = "AI-powered support assistant with RAG and tool calling"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -42,3 +42,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+# Mypy configuration
+[tool.mypy]
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src"

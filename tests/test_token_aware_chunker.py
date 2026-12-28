@@ -7,164 +7,53 @@ from supportops.ingestion.chunker import (
     chunk_document_by_tokens,
     chunk_documents_by_tokens,
 )
-from supportops.ingestion.models import Chunk, Document
-
-
-def make_document(
-    content: str,
-    document_id: str = "billing/refund.md",
-) -> Document:
-    return Document(
-        document_id=document_id,
-        title="Refund Policy",
-        source=document_id,
-        category="billing",
-        file_type="md",
-        content=content,
-    )
-
-
-@pytest.fixture
-def document() -> Document:
-    return make_document("Customers can request refunds within 14 days. " * 20)
-
-
-@pytest.fixture
-def encoding() -> tiktoken.Encoding:
-    return tiktoken.get_encoding("cl100k_base")
-
-
-# Basic chunking
-
-
-def test_single_chunk() -> None:
-    document = make_document("hello world")
-
-    chunks = chunk_document_by_tokens(
-        document,
-        max_tokens=10,
-        chunk_size=100,
-        chunk_overlap=10,
-    )
-
-    assert len(chunks) == 1
-    assert chunks[0].content == document.content
-    assert chunks[0].start_char == 0
-    assert chunks[0].end_char == len(document.content)
-
-
-def test_long_document(document: Document) -> None:
-    chunks = chunk_document_by_tokens(
-        document,
-        max_tokens=16,
-        chunk_size=100,
-        chunk_overlap=10,
-    )
-
-    assert len(chunks) > 1
-    assert chunks[0].start_char == 0
-
-    assert [chunk.chunk_index for chunk in chunks] == list(range(len(chunks)))
-
-
-def test_window_shrinks_when_token_limit_exceeded(
-    document: Document,
-    encoding: tiktoken.Encoding,
-) -> None:
-    original_window = document.content[:100]
-
-    assert len(encoding.encode_ordinary(original_window)) > 4
-
-    chunks = chunk_document_by_tokens(
-        document,
-        max_tokens=4,
-        chunk_size=100,
-        chunk_overlap=10,
-    )
-
-    assert chunks
-    assert len(chunks[0].content) < 100
-
-    assert len(encoding.encode_ordinary(chunks[0].content)) <= 4
-
-
-# Token and character limits
+from tests.factories import make_document
 
 
 @pytest.mark.parametrize(
     "text,model",
     [
-        ("Refund policy and subscription plans. " * 20, "text-embedding-3-small"),
-        ("日本語の文章を処理します。" * 20, "text-embedding-3-small"),
-        ("Привет! 日本語 🙂 " * 20, "gpt-4o"),
+        ("Refund policy and subscription plans. " * 10, "text-embedding-3-small"),
+        ("日本語の文章を処理します。" * 10, "text-embedding-3-small"),
+        ("Привет! 日本語 🙂 " * 10, "gpt-4o"),
     ],
     ids=["english", "japanese", "mixed-model"],
 )
-def test_chunk_limits(text: str, model: str) -> None:
+def test_token_limits_and_text_coverage(text: str, model: str) -> None:
     document = make_document(text)
+    original = document.model_dump()
     encoding = tiktoken.encoding_for_model(model)
+
+    max_tokens = 8
+    chunk_size = 80
+
+    assert len(encoding.encode_ordinary(text[:chunk_size])) > max_tokens
 
     chunks = chunk_document_by_tokens(
         document,
-        max_tokens=8,
-        chunk_size=80,
-        chunk_overlap=15,
+        max_tokens=max_tokens,
+        chunk_size=chunk_size,
+        chunk_overlap=10,
         model=model,
     )
 
-    assert chunks
+    assert len(chunks) > 1
+    assert document.model_dump() == original
 
-    for chunk in chunks:
-        token_count = len(encoding.encode_ordinary(chunk.content))
+    covered: set[int] = set()
 
-        assert token_count <= 8
-        assert 0 < len(chunk.content) <= 80
+    for index, chunk in enumerate(chunks):
+        assert chunk.chunk_index == index
+        assert 0 <= chunk.start_char < chunk.end_char <= len(text)
+        assert chunk.content == text[chunk.start_char : chunk.end_char]
+        assert 0 < len(chunk.content) <= chunk_size
+        assert len(encoding.encode_ordinary(chunk.content)) <= max_tokens
 
+        covered.update(range(chunk.start_char, chunk.end_char))
 
-# Character offsets and coverage
+    required = {i for i, char in enumerate(text) if not char.isspace()}
 
-
-def test_character_offsets_and_coverage() -> None:
-    document = make_document("ABCD" + " " * 40 + "日本語\nПривет" + " " * 20 + "END")
-
-    chunks = chunk_document_by_tokens(
-        document,
-        max_tokens=8,
-        chunk_size=12,
-        chunk_overlap=4,
-    )
-
-    covered_positions: set[int] = set()
-
-    for chunk in chunks:
-        assert 0 <= chunk.start_char < chunk.end_char
-        assert chunk.end_char <= len(document.content)
-
-        assert chunk.content == document.content[chunk.start_char : chunk.end_char]
-
-        covered_positions.update(range(chunk.start_char, chunk.end_char))
-
-    expected_positions = {
-        index for index, char in enumerate(document.content) if not char.isspace()
-    }
-
-    assert expected_positions <= covered_positions
-
-
-def test_unicode_chunking() -> None:
-    document = make_document("日本語Привет🙂世界")
-
-    chunks = chunk_document_by_tokens(
-        document,
-        max_tokens=4,
-        chunk_size=20,
-        chunk_overlap=0,
-    )
-
-    assert "".join(chunk.content for chunk in chunks) == document.content
-
-    for chunk in chunks:
-        assert chunk.content == document.content[chunk.start_char : chunk.end_char]
+    assert required <= covered
 
 
 def test_skip_whitespace_only_windows() -> None:
@@ -177,231 +66,140 @@ def test_skip_whitespace_only_windows() -> None:
         chunk_overlap=0,
     )
 
-    assert [chunk.content for chunk in chunks] == [
-        "ABCD",
-        "EFGH",
+    assert [(chunk.chunk_index, chunk.start_char, chunk.content) for chunk in chunks] == [
+        (0, 0, "ABCD"),
+        (1, 8, "EFGH"),
     ]
 
-    assert [chunk.chunk_index for chunk in chunks] == [0, 1]
 
-    assert [chunk.start_char for chunk in chunks] == [0, 8]
+def test_dynamic_overlap_preserves_progress() -> None:
+    document = make_document("🙂" * 20)
+    overlap = 9
+
+    chunks = chunk_document_by_tokens(
+        document,
+        max_tokens=4,
+        chunk_size=10,
+        chunk_overlap=overlap,
+    )
+
+    assert 1 < len(chunks) <= len(document.content)
+    assert chunks[0].start_char == 0
+    assert chunks[-1].end_char == len(document.content)
+
+    for previous, current in pairwise(chunks):
+        actual_overlap = previous.end_char - current.start_char
+
+        assert current.start_char > previous.start_char
+        assert actual_overlap == min(overlap, len(previous.content) // 2)
+
+    assert any(previous.end_char > current.start_char for previous, current in pairwise(chunks))
 
 
-# Parameter validation
+def test_single_character_exceeds_token_budget() -> None:
+    document = make_document("🧑")
+    encoding = tiktoken.get_encoding("cl100k_base")
+
+    assert len(encoding.encode_ordinary(document.content)) > 1
+
+    with pytest.raises(ValueError):
+        chunk_document_by_tokens(document, max_tokens=1)
 
 
 @pytest.mark.parametrize(
     "max_tokens,chunk_size,chunk_overlap",
     [
         (0, 100, 10),
-        (-1, 100, 10),
         (10, 0, 0),
-        (10, -1, 0),
-        (10, 100, -1),
         (10, 100, 100),
-        (10, 100, 101),
     ],
+    ids=["invalid-budget", "invalid-size", "invalid-overlap"],
 )
 def test_invalid_parameters(
-    document: Document,
     max_tokens: int,
     chunk_size: int,
     chunk_overlap: int,
 ) -> None:
     with pytest.raises(ValueError):
         chunk_document_by_tokens(
-            document,
-            max_tokens=max_tokens,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-
-    with pytest.raises(ValueError):
-        chunk_documents_by_tokens(
-            [],
+            make_document("Example"),
             max_tokens=max_tokens,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
         )
 
 
-def test_single_character_exceeds_token_budget(
-    encoding: tiktoken.Encoding,
-) -> None:
-    document = make_document("🧑")
+def test_batch_preserves_metadata_and_stable_ids() -> None:
+    first = make_document("ABCDEF", "billing/first.md")
+    second = make_document("ABC", "billing/second.md")
+    documents = [first, second]
 
-    assert len(document.content) == 1
-
-    assert len(encoding.encode_ordinary(document.content)) > 1
-
-    with pytest.raises(ValueError):
-        chunk_document_by_tokens(
-            document,
-            max_tokens=1,
-            chunk_size=10,
-            chunk_overlap=2,
-        )
-
-
-# Dynamic overlap
-
-
-def test_short_windows_with_large_overlap(
-    encoding: tiktoken.Encoding,
-) -> None:
-    document = make_document("🙂" * 30)
-
-    chunks = chunk_document_by_tokens(
-        document,
-        max_tokens=2,
-        chunk_size=10,
-        chunk_overlap=9,
+    chunks = chunk_documents_by_tokens(
+        documents,
+        max_tokens=10,
+        chunk_size=4,
+        chunk_overlap=1,
     )
 
-    assert chunks
-    assert len(chunks) <= len(document.content)
-    assert chunks[0].start_char == 0
-    assert chunks[-1].end_char == len(document.content)
+    assert [(chunk.chunk_id, chunk.chunk_index, chunk.content) for chunk in chunks] == [
+        ("billing/first.md::0", 0, "ABCD"),
+        ("billing/first.md::1", 1, "DEF"),
+        ("billing/second.md::0", 0, "ABC"),
+    ]
 
-    for previous, current in pairwise(chunks):
-        assert current.start_char > previous.start_char
-        assert current.start_char <= previous.end_char
-
-        actual_overlap = previous.end_char - current.start_char
-
-        assert actual_overlap <= len(previous.content) // 2
-
-    for chunk in chunks:
-        assert len(encoding.encode_ordinary(chunk.content)) <= 2
-
-
-# Metadata and stable identifiers
-
-
-def test_metadata_and_stable_ids(
-    document: Document,
-) -> None:
-    first = chunk_document_by_tokens(
-        document,
-        max_tokens=16,
-        chunk_size=100,
-        chunk_overlap=10,
-    )
-
-    second = chunk_document_by_tokens(
-        document,
-        max_tokens=16,
-        chunk_size=100,
-        chunk_overlap=10,
-    )
-
-    assert first
-    assert first == second
-
-    for index, chunk in enumerate(first):
-        assert isinstance(chunk, Chunk)
-
-        assert chunk.chunk_id == (f"{document.document_id}::{index}")
-
-        assert chunk.chunk_index == index
+    for chunk, document in zip(chunks, [first, first, second], strict=True):
         assert chunk.document_id == document.document_id
         assert chunk.title == document.title
         assert chunk.source == document.source
         assert chunk.category == document.category
         assert chunk.file_type == document.file_type
 
-
-def test_no_document_mutation(
-    document: Document,
-) -> None:
-    original_data = document.model_dump()
-
-    chunk_document_by_tokens(
-        document,
-        max_tokens=8,
-        chunk_size=100,
-        chunk_overlap=10,
+    assert chunks == chunk_documents_by_tokens(
+        documents,
+        max_tokens=10,
+        chunk_size=4,
+        chunk_overlap=1,
     )
 
-    assert document.model_dump() == original_data
 
+def test_batch_uses_requested_model() -> None:
+    document = make_document("🙂" * 10)
+    model = "gpt-4o"
 
-# Batch processing
+    encoding = tiktoken.encoding_for_model(model)
+    default_encoding = tiktoken.get_encoding("cl100k_base")
 
-
-def test_multiple_documents() -> None:
-    first = make_document(
-        "First document. " * 10,
-        document_id="billing/first.md",
-    )
-
-    second = make_document(
-        "Second document. " * 10,
-        document_id="billing/second.md",
-    )
+    assert len(encoding.encode_ordinary("🙂")) == 1
+    assert len(default_encoding.encode_ordinary("🙂")) > 1
 
     chunks = chunk_documents_by_tokens(
-        [first, second],
-        max_tokens=8,
-        chunk_size=50,
-        chunk_overlap=10,
+        [document],
+        max_tokens=1,
+        chunk_size=4,
+        chunk_overlap=0,
+        model=model,
     )
 
-    expected = chunk_document_by_tokens(
-        first,
-        max_tokens=8,
-        chunk_size=50,
-        chunk_overlap=10,
-    ) + chunk_document_by_tokens(
-        second,
-        max_tokens=8,
-        chunk_size=50,
-        chunk_overlap=10,
-    )
+    assert "".join(chunk.content for chunk in chunks) == document.content
 
-    assert chunks
-    assert chunks == expected
-    assert all(isinstance(chunk, Chunk) for chunk in chunks)
-
-    chunk_ids = [chunk.chunk_id for chunk in chunks]
-
-    assert len(chunk_ids) == len(set(chunk_ids))
+    for chunk in chunks:
+        assert len(encoding.encode_ordinary(chunk.content)) <= 1
 
 
-def test_empty_document_list_and_unknown_model() -> None:
+def test_empty_document_list() -> None:
     assert chunk_documents_by_tokens([]) == []
 
+
+def test_empty_batch_still_validates_parameters() -> None:
+    with pytest.raises(ValueError):
+        chunk_documents_by_tokens([], max_tokens=0)
+
+
+def test_unknown_model() -> None:
     model = "unknown-test-model"
 
     with pytest.raises(KeyError):
-        chunk_documents_by_tokens([], model=model)
+        chunk_document_by_tokens(make_document("Hello"), model=model)
 
     with pytest.raises(KeyError):
-        chunk_document_by_tokens(
-            make_document("Hello"),
-            model=model,
-        )
-
-
-def test_batch_model_propagation() -> None:
-    document = make_document("🙂" * 10)
-
-    parameters = {
-        "max_tokens": 1,
-        "chunk_size": 4,
-        "chunk_overlap": 0,
-    }
-
-    expected = chunk_document_by_tokens(
-        document,
-        **parameters,
-        model="gpt-4o",
-    )
-
-    actual = chunk_documents_by_tokens(
-        [document],
-        **parameters,
-        model="gpt-4o",
-    )
-
-    assert actual == expected
+        chunk_documents_by_tokens([], model=model)

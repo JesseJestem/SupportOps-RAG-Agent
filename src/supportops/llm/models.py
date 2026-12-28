@@ -10,6 +10,7 @@ from pydantic import (
 )
 
 LLMStatus = Literal["answered", "abstained"]
+ReasoningEffort = Literal["none", "low", "medium"]
 
 
 class GeneratedAnswer(BaseModel):

@@ -1,40 +1,27 @@
 import pytest
 import tiktoken
 
-from supportops.ingestion.tokenizer import (
-    count_tokens,
-    get_encoding,
-)
+from supportops.ingestion.tokenizer import count_tokens, get_encoding
 
 
-def test_known_english_text() -> None:
-    encoding = get_encoding()
-
-    assert isinstance(encoding, tiktoken.Encoding)
-    assert encoding.name == "cl100k_base"
+def test_encoding_selection() -> None:
+    assert get_encoding().name == "cl100k_base"
+    assert get_encoding("gpt-4o").name == "o200k_base"
     assert count_tokens("hello world") == 2
 
-    assert get_encoding("gpt-4o").name == "o200k_base"
 
-
-def test_empty_text() -> None:
-    assert count_tokens("") == 0
-
-
-def test_unicode_text() -> None:
-    text = "こんにちは世界。Привет! Cafe\u0301 🙂"
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "こんにちは世界。Привет! Cafe\u0301 🙂",
+        "Hello <|endoftext|> world",
+    ],
+    ids=["empty", "unicode", "special-token-like-text"],
+)
+def test_count_tokens(text: str) -> None:
     encoding = tiktoken.get_encoding("cl100k_base")
-
-    expected = len(encoding.encode_ordinary(text))
-
-    assert count_tokens(text) == expected
-
-
-def test_special_token_like_text() -> None:
-    text = "Hello <|endoftext|> world"
-    encoding = tiktoken.get_encoding("cl100k_base")
-
-    expected = len(encoding.encode_ordinary(text))
+    expected = len(encoding.encode(text, disallowed_special=()))
 
     assert count_tokens(text) == expected
 

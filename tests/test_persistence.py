@@ -1,181 +1,108 @@
 import subprocess
 import sys
 from pathlib import Path
-from textwrap import dedent
 
+import chromadb
 import pytest
 
-COMMON_SCRIPT = dedent(
-    """
-    import math
-    import sys
+from supportops.ingestion.models import Chunk
+from supportops.storage.chroma_store import ChromaVectorStore
 
-    import chromadb
-
-    from supportops.ingestion.models import Chunk
-    from supportops.storage.chroma_store import ChromaVectorStore
+MODEL = "test-embedding-model"
+DIMENSIONS = 3
 
 
-    db_path = sys.argv[1]
+def make_chunk(document_id: str, content: str) -> Chunk:
+    return Chunk(
+        chunk_id=f"{document_id}::0",
+        document_id=document_id,
+        title=content,
+        category=document_id.split("/")[0],
+        file_type="md",
+        source=document_id,
+        content=content,
+        chunk_index=0,
+        start_char=0,
+        end_char=len(content),
+    )
 
-    client = chromadb.PersistentClient(path=db_path)
+
+def run_storage_operation(operation: str, db_path: Path) -> None:
+    if not __debug__:
+        raise RuntimeError("Persistence checks require enabled assertions")
 
     store = ChromaVectorStore(
-        client=client,
-        embedding_model="test-embedding-model",
-        dimensions=3,
+        client=chromadb.PersistentClient(path=str(db_path)),
+        embedding_model=MODEL,
+        dimensions=DIMENSIONS,
         collection_name="persistence_test",
     )
 
     chunks = [
-        Chunk(
-            chunk_id="billing/refund.md::0",
-            document_id="billing/refund.md",
-            title="Refund policy",
-            category="billing",
-            file_type="md",
-            source="billing/refund.md",
-            content="Refund policy",
-            chunk_index=0,
-            start_char=0,
-            end_char=len("Refund policy"),
-        ),
-        Chunk(
-            chunk_id="account/password.md::0",
-            document_id="account/password.md",
-            title="Password reset",
-            category="account",
-            file_type="md",
-            source="account/password.md",
-            content="Password reset",
-            chunk_index=0,
-            start_char=0,
-            end_char=len("Password reset"),
-        ),
+        make_chunk("billing/refund.md", "Refund policy"),
+        make_chunk("account/password.md", "Password reset"),
     ]
-    """
-)
-
-
-WRITE_SCRIPT = COMMON_SCRIPT + dedent(
-    """
-    assert store.count() == 0
 
     embeddings = [
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
     ]
 
-    store.upsert(
-        chunks=chunks,
-        embeddings=embeddings,
+    if operation == "write":
+        assert store.count() == 0
+
+        store.upsert(chunks, embeddings)
+
+        assert store.count() == len(chunks)
+        return
+
+    if operation != "read":
+        raise ValueError(f"Unknown operation: {operation}")
+
+    assert store.count() == len(chunks)
+    assert store.embedding_model == MODEL
+    assert store.dimensions == DIMENSIONS
+
+    for chunk in chunks:
+        assert store.get_chunk_ids(chunk.document_id) == [chunk.chunk_id]
+
+    hits = store.query(embeddings[0], top_k=2)
+
+    assert [hit.chunk for hit in hits] == chunks
+    assert [hit.distance for hit in hits] == pytest.approx(
+        [0.0, 1.0],
+        abs=1e-6,
     )
 
-    assert store.count() == 2
-
-    print("WRITE_OK")
-    """
-)
-
-
-READ_SCRIPT = COMMON_SCRIPT + dedent(
-    """
-    # Verify collection configuration
-    assert store.embedding_model == "test-embedding-model"
-    assert store.dimensions == 3
-
-    # Verify persistent record count
-    assert store.count() == 2
-
-    # Verify persistent IDs
-    assert store.get_chunk_ids("billing/refund.md") == [
-        "billing/refund.md::0"
-    ]
-
-    assert store.get_chunk_ids("account/password.md") == [
-        "account/password.md::0"
-    ]
-
-    # Verify vector search
-    hits = store.query(
-        embedding=[1.0, 0.0, 0.0],
-        top_k=2,
-    )
-
-    assert len(hits) == 2
-
-    # Verify text, IDs and all metadata fields
-    assert hits[0].chunk == chunks[0]
-    assert hits[1].chunk == chunks[1]
-
-    # Verify cosine distances
-    assert math.isclose(
-        hits[0].distance,
-        0.0,
-        abs_tol=1e-6,
-    )
-
-    assert math.isclose(
-        hits[1].distance,
-        1.0,
-        abs_tol=1e-6,
-    )
-
-    # Verify metadata filtering after restart
-    filtered_hits = store.query(
-        embedding=[1.0, 0.0, 0.0],
+    filtered = store.query(
+        embeddings[0],
         top_k=2,
         category="account",
     )
 
-    assert len(filtered_hits) == 1
-    assert filtered_hits[0].chunk == chunks[1]
-
-    print("READ_OK")
-    """
-)
+    assert [hit.chunk for hit in filtered] == [chunks[1]]
 
 
-def run_python_process(
-    script: str,
-    db_path: Path,
-) -> str:
-    try:
+def test_persistence_across_processes(tmp_path: Path) -> None:
+    db_path = tmp_path / "chroma"
+
+    for operation in ("write", "read"):
         result = subprocess.run(
-            [sys.executable, "-c", script, str(db_path)],
-            check=True,
+            [sys.executable, __file__, operation, str(db_path)],
             capture_output=True,
             text=True,
             timeout=60,
-        )
-    except subprocess.CalledProcessError as exc:
-        pytest.fail(
-            f"Python subprocess failed: {exc.returncode}\n"
-            f"stdout:\n{exc.stdout}\n"
-            f"stderr:\n{exc.stderr}"
+            check=False,
         )
 
-    return result.stdout
+        assert result.returncode == 0, (
+            f"Persistence operation failed: {operation}\n"
+            f"stdout:\n{result.stdout}\n"
+            f"stderr:\n{result.stderr}"
+        )
+
+        assert db_path.is_dir()
 
 
-def test_persistence_across_processes(
-    tmp_path: Path,
-) -> None:
-    db_path = tmp_path / "chroma"
-
-    # Process A: create and populate persistent storage
-    write_output = run_python_process(
-        WRITE_SCRIPT,
-        db_path,
-    )
-
-    assert "WRITE_OK" in write_output
-    assert db_path.is_dir()
-
-    # Process B: reopen and validate persistent storage
-    read_output = run_python_process(
-        READ_SCRIPT,
-        db_path,
-    )
-
-    assert "READ_OK" in read_output
+if __name__ == "__main__":
+    run_storage_operation(sys.argv[1], Path(sys.argv[2]))

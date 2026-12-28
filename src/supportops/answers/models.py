@@ -3,7 +3,13 @@ from typing import Literal, Self
 from pydantic import BaseModel, model_validator
 
 AbstentionReason = Literal[
-    "no_context", "model_abstained", "missing_citations", "invalid_citations"
+    "no_context",
+    "model_abstained",
+    "missing_citations",
+    "invalid_citations",
+    "step_limit_reached",
+    "tool_call_limit_reached",
+    "repeated_tool_call",
 ]
 
 

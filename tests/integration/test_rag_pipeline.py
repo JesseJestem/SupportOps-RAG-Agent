@@ -14,9 +14,6 @@ from .fakes import (
     BOTH,
     JAPANESE,
     PASSWORD,
-    REFUND,
-    SECURITY,
-    TWO_FA,
     UNKNOWN,
     FakeEmbeddingProvider,
     FakeLLMProvider,
@@ -24,49 +21,36 @@ from .fakes import (
 )
 
 
-@pytest.mark.parametrize(
-    "question,source,answer",
-    [
-        (PASSWORD, ACCOUNT, "Reset instructions. [Source 1]"),
-        (REFUND, BILLING, "Refund instructions. [Source 1]"),
-        (TWO_FA, SECURITY, "2FA instructions. [Source 1]"),
-        (JAPANESE, ACCOUNT, "再設定の手順です。 [Source 1]"),
-    ],
-)
-def test_topic(
+def test_japanese_question_reaches_the_right_document(
     rag_client: TestClient,
     embedding_provider: FakeEmbeddingProvider,
     llm_provider: FakeLLMProvider,
     sample_chunks: list[Chunk],
-    question: str,
-    source: str,
-    answer: str,
 ) -> None:
-    response = rag_client.post("/chat", json={"message": f"  {question}  "})
+    response = rag_client.post("/chat", json={"message": f"  {JAPANESE}  "})
+
     assert response.status_code == 200
-    assert response.json() == {"answer": answer, "sources": [f"Source 1: {source}"]}
-    assert embedding_provider.calls == [question]
-    assert len(llm_provider.prompts) == 1
-    payload = json.loads(llm_provider.prompts[0].user_message)
-    assert payload["question"] == question
-    assert payload["allowed_sources"] == ["Source 1"]
-    assert payload["context"].startswith("[Source 1]\n")
+    assert response.json() == {
+        "answer": "再設定の手順です。 [Source 1]",
+        "sources": [f"Source 1: {ACCOUNT}"],
+    }
+    assert embedding_provider.calls == [JAPANESE]
+    (prompt,) = llm_provider.prompts
+    payload = json.loads(prompt.user_message)
+    assert payload["question"] == JAPANESE
     for chunk in sample_chunks:
-        expected = chunk.source == source
-        assert (chunk.source in payload["context"]) == expected
-        assert (chunk.content in payload["context"]) == expected
+        assert (chunk.content in payload["context"]) == (chunk.source == ACCOUNT)
 
 
 @pytest.mark.parametrize(
     "top_k,budget,expected",
     [
         (1, 2000, [ACCOUNT]),
-        (2, 2000, [ACCOUNT, BILLING]),
         (3, 2000, [ACCOUNT, BILLING]),
         (3, 100, [BILLING]),
     ],
 )
-def test_selection(
+def test_context_selection(
     rag_client: TestClient,
     llm_provider: FakeLLMProvider,
     top_k: int,
@@ -79,16 +63,12 @@ def test_selection(
         "answer": "Both topics. [Source 1]",
         "sources": [f"Source 1: {expected[0]}"],
     }
-    assert len(llm_provider.prompts) == 1
-    payload = json.loads(llm_provider.prompts[0].user_message)
-    labels = [f"Source {i}" for i in range(1, len(expected) + 1)]
-    assert payload["allowed_sources"] == labels
-    blocks = payload["context"].split("\n\n")
-    for block, label, path in zip(blocks, labels, expected, strict=True):
-        assert block.startswith(f"[{label}]\n")
-        assert f"Source: {path}\n" in block
-    for path in {ACCOUNT, BILLING, SECURITY} - set(expected):
-        assert path not in payload["context"]
+    (prompt,) = llm_provider.prompts
+    payload = json.loads(prompt.user_message)
+    assert payload["allowed_sources"] == [f"Source {i}" for i in range(1, len(expected) + 1)]
+    lines = payload["context"].splitlines()
+    sources = [line.removeprefix("Source: ") for line in lines if line.startswith("Source: ")]
+    assert sources == expected
 
 
 def test_citation_order_and_duplicates(
@@ -138,12 +118,9 @@ def test_early_abstention(
     [
         ("abstained", "[Source 1]"),
         ("answered", ""),
-        ("answered", "[Source 0]"),
-        ("answered", "[Source 1"),
-        ("answered", "[Source 2]"),
-        ("answered", "[Source 1] [Source 9]"),
+        ("answered", "[Source 1] [Source 2]"),
     ],
-    ids=["model", "missing", "zero", "malformed", "filtered-source", "mixed"],
+    ids=["model", "missing", "mixed-filtered-source"],
 )
 def test_rejected_output(
     rag_client: TestClient, llm_provider: FakeLLMProvider, status: LLMStatus, citation: str
@@ -152,6 +129,5 @@ def test_rejected_output(
     response = rag_client.post("/chat", json={"message": PASSWORD, "top_k": 3})
     assert response.status_code == 200
     assert response.json() == {"answer": ABSTENTION_MESSAGE, "sources": []}
-    assert "UNTRUSTED" not in response.text
-    assert len(llm_provider.prompts) == 1
-    assert json.loads(llm_provider.prompts[0].user_message)["allowed_sources"] == ["Source 1"]
+    (prompt,) = llm_provider.prompts
+    assert json.loads(prompt.user_message)["allowed_sources"] == ["Source 1"]

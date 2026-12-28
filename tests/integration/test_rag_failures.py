@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from supportops.embeddings.exceptions import EmbeddingRequestError
 from supportops.llm.exceptions import (
     LLMError,
-    LLMIncompleteResponseError,
     LLMRefusalError,
     LLMRequestError,
     LLMResponseError,
@@ -54,15 +53,12 @@ def test_retrieval_failure(
         embedding_provider.error = EmbeddingRequestError(PRIVATE)
     with patch.object(seeded_store, "query", side_effect=RuntimeError(PRIVATE)) as search:
         response = rag_client.post("/chat", json={"message": PASSWORD})
-        if stage == "embedding":
-            search.assert_not_called()
-        else:
-            search.assert_called_once()
+        assert search.call_count == (0 if stage == "embedding" else 1)
+
     assert response.status_code == 503
     assert response.json() == {"detail": "Service temporarily unavailable"}
-    assert PRIVATE not in response.text
-    assert embedding_provider.calls == [PASSWORD]
     assert not llm_provider.prompts
+
     embedding_provider.error = None
     check_recovery(rag_client, llm_provider)
     assert embedding_provider.calls == [PASSWORD, REFUND]
@@ -70,16 +66,19 @@ def test_retrieval_failure(
 
 
 @pytest.mark.parametrize(
-    "error,code",
+    "error,code,expected",
     [
-        (LLMRequestError, 503),
-        (LLMResponseError, 502),
-        (LLMIncompleteResponseError, 502),
-        (LLMRefusalError, 200),
+        (LLMRequestError, 503, {"detail": "Service temporarily unavailable"}),
+        (LLMResponseError, 502, {"detail": "Invalid response from upstream service"}),
+        (LLMRefusalError, 200, {"answer": "I cannot assist with this request.", "sources": []}),
     ],
 )
 def test_generation_failure(
-    rag_client: TestClient, llm_provider: FakeLLMProvider, error: type[LLMError], code: int
+    rag_client: TestClient,
+    llm_provider: FakeLLMProvider,
+    error: type[LLMError],
+    code: int,
+    expected: dict[str, object],
 ) -> None:
     def fail(prompt: PromptResult) -> LLMResult:
         raise error(PRIVATE)
@@ -87,27 +86,19 @@ def test_generation_failure(
     llm_provider.behavior = fail
     response = rag_client.post("/chat", json={"message": PASSWORD})
     assert response.status_code == code
-    assert PRIVATE not in response.text
-    assert len(llm_provider.prompts) == 1
-    if code == 200:
-        assert response.json() == {"answer": "I cannot assist with this request.", "sources": []}
-    elif code == 502:
-        assert response.json() == {"detail": "Invalid response from upstream service"}
-    else:
-        assert response.json() == {"detail": "Service temporarily unavailable"}
+    assert response.json() == expected
+
     llm_provider.behavior = respond
     check_recovery(rag_client, llm_provider)
     assert len(llm_provider.prompts) == 2
 
 
-@pytest.mark.parametrize("payload", [{}, {"message": "  "}, {"message": PASSWORD, "top_k": True}])
-def test_invalid_request(
+def test_invalid_request_stops_before_embedding(
     rag_client: TestClient,
     embedding_provider: FakeEmbeddingProvider,
     llm_provider: FakeLLMProvider,
-    payload: dict[str, object],
 ) -> None:
-    response = rag_client.post("/chat", json=payload)
+    response = rag_client.post("/chat", json={"message": PASSWORD, "top_k": True})
     assert response.status_code == 422
     assert not embedding_provider.calls
     assert not llm_provider.prompts

@@ -27,8 +27,11 @@ def test_concurrent_requests(
     def overlap(prompt: PromptResult) -> LLMResult:
         payload = json.loads(prompt.user_message)
         question = payload["question"]
-        assert rag_app.state.chat_service is rag_service
         barrier.wait()
+        assert rag_app.state.chat_service is rag_service
+        expected, excluded = {PASSWORD: (ACCOUNT, BILLING), REFUND: (BILLING, ACCOUNT)}[question]
+        assert expected in payload["context"]
+        assert excluded not in payload["context"]
         if question == PASSWORD and fail_password:
             raise LLMRequestError("private failure")
         return respond(prompt)
@@ -41,10 +44,6 @@ def test_concurrent_requests(
         refund = second.result(timeout=20)
 
     assert len(llm_provider.prompts) == 2
-    payloads = [json.loads(prompt.user_message) for prompt in llm_provider.prompts]
-    contexts = {p["question"]: p["context"] for p in payloads}
-    assert ACCOUNT in contexts[PASSWORD] and BILLING not in contexts[PASSWORD]
-    assert BILLING in contexts[REFUND] and ACCOUNT not in contexts[REFUND]
     if fail_password:
         assert password.status_code == 503
         assert password.json() == {"detail": "Service temporarily unavailable"}
@@ -54,6 +53,7 @@ def test_concurrent_requests(
             "answer": "Reset instructions. [Source 1]",
             "sources": [f"Source 1: {ACCOUNT}"],
         }
+
     assert refund.status_code == 200
     assert refund.json() == {
         "answer": "Refund instructions. [Source 1]",

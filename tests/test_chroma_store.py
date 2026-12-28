@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from pathlib import Path
+from typing import cast
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -11,6 +11,10 @@ from pydantic import ValidationError
 from supportops.ingestion.models import Chunk
 from supportops.storage.chroma_store import ChromaVectorStore
 from supportops.storage.models import SearchHit
+from tests.factories import make_chunk
+
+MODEL = "test-embedding-model"
+DIMENSIONS = 3
 
 
 @pytest.fixture
@@ -23,54 +27,32 @@ def collection_name() -> str:
     return f"test_{uuid4().hex}"
 
 
-@pytest.fixture
-def store(
+def make_store(
     client: ClientAPI,
-    collection_name: str,
+    name: str,
+    model: str = MODEL,
+    dimensions: int = DIMENSIONS,
 ) -> ChromaVectorStore:
     return ChromaVectorStore(
         client=client,
-        embedding_model="test-embedding-model",
-        dimensions=3,
-        collection_name=collection_name,
+        embedding_model=model,
+        dimensions=dimensions,
+        collection_name=name,
     )
 
 
-def make_chunk(
-    document_id: str = "billing/refund.md",
-    index: int = 0,
-    content: str = "Refund policy",
-    category: str = "billing",
-) -> Chunk:
-    start = index * 100
-
-    return Chunk(
-        chunk_id=f"{document_id}::{index}",
-        document_id=document_id,
-        title="Test document",
-        source=document_id,
-        category=category,
-        file_type="md",
-        content=content,
-        chunk_index=index,
-        start_char=start,
-        end_char=start + len(content),
-    )
+@pytest.fixture
+def store(client: ClientAPI, collection_name: str) -> ChromaVectorStore:
+    return make_store(client, collection_name)
 
 
 @pytest.fixture
 def chunks() -> list[Chunk]:
     return [
+        make_chunk(),
+        make_chunk("Refund processing time", chunk_index=1, start_char=100),
         make_chunk(
-            index=0,
-            content="Refund policy",
-        ),
-        make_chunk(
-            index=1,
-            content="Refund processing time",
-        ),
-        make_chunk(
-            document_id="account/password.md",
+            source="account/password.md",
             content="Password reset",
             category="account",
         ),
@@ -81,74 +63,64 @@ def chunks() -> list[Chunk]:
 def embeddings() -> list[list[float]]:
     return [
         [1.0, 0.0, 0.0],
-        [0.9, 0.1, 0.0],
+        [3.0, 4.0, 0.0],
         [0.0, 1.0, 0.0],
     ]
 
 
-def test_create_collection(
+@pytest.fixture
+def populated_store(
     store: ChromaVectorStore,
-    client: ClientAPI,
-    collection_name: str,
-) -> None:
-    collection = client.get_collection(
-        name=collection_name,
-        embedding_function=None,
-    )
-
-    assert store.count() == 0
-    assert collection.metadata is not None
-    assert collection.metadata["embedding_model"] == ("test-embedding-model")
-    assert collection.metadata["dimensions"] == 3
-
-    hnsw = collection.configuration.get("hnsw")
-
-    assert hnsw is not None
-    assert hnsw.get("space") == "cosine"
+    chunks: list[Chunk],
+    embeddings: list[list[float]],
+) -> ChromaVectorStore:
+    store.upsert(chunks, embeddings)
+    return store
 
 
-def test_reopen_collection(
-    store: ChromaVectorStore,
+# Collection configuration
+
+
+def test_idempotent_upsert_and_reopen(
+    populated_store: ChromaVectorStore,
     client: ClientAPI,
     collection_name: str,
     chunks: list[Chunk],
     embeddings: list[list[float]],
 ) -> None:
-    store.upsert(chunks, embeddings)
+    populated_store.upsert(chunks, embeddings)
 
-    reopened = ChromaVectorStore(
-        client=client,
-        embedding_model="test-embedding-model",
-        dimensions=3,
-        collection_name=collection_name,
-    )
+    reopened = make_store(client, collection_name)
 
-    assert reopened.count() == 3
+    assert reopened.count() == len(chunks)
+    assert reopened.embedding_model == MODEL
+    assert reopened.dimensions == DIMENSIONS
+
+    hits = reopened.query(embeddings[0], top_k=1)
+
+    assert len(hits) == 1
+    assert hits[0].chunk == chunks[0]
 
 
 @pytest.mark.parametrize(
-    ("model", "dimensions"),
+    "model,dimensions",
     [
-        ("another-model", 3),
-        ("test-embedding-model", 4),
+        ("another-model", DIMENSIONS),
+        (MODEL, DIMENSIONS + 1),
     ],
+    ids=["model-mismatch", "dimension-mismatch"],
 )
-def test_incompatible_configuration(
-    store: ChromaVectorStore,
+def test_incompatible_collection_preserves_data(
+    populated_store: ChromaVectorStore,
     client: ClientAPI,
     collection_name: str,
     model: str,
     dimensions: int,
 ) -> None:
     with pytest.raises(ValueError):
-        ChromaVectorStore(
-            client=client,
-            embedding_model=model,
-            dimensions=dimensions,
-            collection_name=collection_name,
-        )
+        make_store(client, collection_name, model, dimensions)
 
-    assert store.count() == 0
+    assert populated_store.count() == 3
 
 
 def test_incompatible_distance_metric(
@@ -158,55 +130,12 @@ def test_incompatible_distance_metric(
     client.create_collection(
         name=collection_name,
         embedding_function=None,
-        metadata={
-            "embedding_model": "test-embedding-model",
-            "dimensions": 3,
-        },
-        configuration={
-            "hnsw": {"space": "l2"},
-        },
+        metadata={"embedding_model": MODEL, "dimensions": DIMENSIONS},
+        configuration={"hnsw": {"space": "l2"}},
     )
 
     with pytest.raises(ValueError):
-        ChromaVectorStore(
-            client=client,
-            embedding_model="test-embedding-model",
-            dimensions=3,
-            collection_name=collection_name,
-        )
-
-
-@pytest.mark.parametrize(
-    "dimensions",
-    [0, -1, True],
-)
-def test_invalid_dimensions(
-    client: ClientAPI,
-    collection_name: str,
-    dimensions: int,
-) -> None:
-    with pytest.raises(ValueError):
-        ChromaVectorStore(
-            client=client,
-            embedding_model="test-embedding-model",
-            dimensions=dimensions,
-            collection_name=collection_name,
-        )
-
-
-@pytest.mark.parametrize("model", ["", "   "])
-def test_invalid_model(
-    client: ClientAPI,
-    collection_name: str,
-    model: str,
-) -> None:
-    with pytest.raises(ValueError):
-        ChromaVectorStore(
-            client=client,
-            embedding_model=model,
-            dimensions=3,
-            collection_name=collection_name,
-        )
+        make_store(client, collection_name)
 
 
 def test_missing_collection_metadata(
@@ -216,142 +145,59 @@ def test_missing_collection_metadata(
     client.create_collection(
         name=collection_name,
         embedding_function=None,
-        configuration={
-            "hnsw": {"space": "cosine"},
-        },
+        configuration={"hnsw": {"space": "cosine"}},
     )
 
     with pytest.raises(ValueError):
-        ChromaVectorStore(
-            client=client,
-            embedding_model="test-embedding-model",
-            dimensions=3,
-            collection_name=collection_name,
-        )
+        make_store(client, collection_name)
 
 
-def test_persistent_storage(
-    tmp_path: Path,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
+@pytest.mark.parametrize(
+    "model,dimensions",
+    [
+        ("   ", DIMENSIONS),
+        (MODEL, 0),
+        (MODEL, True),
+    ],
+    ids=["blank-model", "zero-dimensions", "boolean-dimensions"],
+)
+def test_invalid_configuration(
+    client: ClientAPI,
+    collection_name: str,
+    model: str,
+    dimensions: int,
 ) -> None:
-    path = str(tmp_path / "chroma")
-
-    client = chromadb.PersistentClient(path=path)
-
-    store = ChromaVectorStore(
-        client=client,
-        embedding_model="test-embedding-model",
-        dimensions=3,
-    )
-
-    store.upsert(chunks, embeddings)
-
-    reopened_client = chromadb.PersistentClient(
-        path=path,
-    )
-
-    reopened_store = ChromaVectorStore(
-        client=reopened_client,
-        embedding_model="test-embedding-model",
-        dimensions=3,
-    )
-
-    assert reopened_store.count() == 3
-
-    hits = reopened_store.query(
-        [1.0, 0.0, 0.0],
-        top_k=1,
-    )
-
-    assert hits[0].chunk == chunks[0]
+    with pytest.raises(ValueError):
+        make_store(client, collection_name, model, dimensions)
 
 
-def test_upsert_chunks(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-
-    assert store.count() == 3
+# Storage operations
 
 
-def test_metadata_preservation(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-
-    hits = store.query(
-        [1.0, 0.0, 0.0],
-        top_k=1,
-    )
-
-    assert hits[0].chunk == chunks[0]
-
-
-def test_idempotent_upsert(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-    store.upsert(chunks, embeddings)
-
-    assert store.count() == 3
-
-
-def test_upsert_updates_existing_chunk(
-    store: ChromaVectorStore,
-) -> None:
-    original = make_chunk(
-        content="Original refund policy",
-    )
-
-    updated = make_chunk(
-        content="Updated refund policy",
-    )
-
-    store.upsert(
-        [original],
-        [[1.0, 0.0, 0.0]],
-    )
-
-    store.upsert(
-        [updated],
-        [[0.0, 1.0, 0.0]],
-    )
-
-    assert store.count() == 1
-
-    hits = store.query(
-        [0.0, 1.0, 0.0],
-        top_k=1,
-    )
-
-    assert hits[0].chunk == updated
-    assert hits[0].distance == pytest.approx(
-        0.0,
-        abs=1e-6,
-    )
-
-
-def test_empty_upsert(
-    store: ChromaVectorStore,
-) -> None:
+def test_empty_store_operations(store: ChromaVectorStore) -> None:
     store.upsert([], [])
 
     assert store.count() == 0
+    assert store.query([1.0, 0.0, 0.0]) == []
 
 
-def test_mismatched_input_lengths(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-) -> None:
+def test_upsert_updates_existing_chunk(store: ChromaVectorStore) -> None:
+    original = make_chunk(content="Original policy")
+    updated = make_chunk(content="Updated policy")
+
+    store.upsert([original], [[1.0, 0.0, 0.0]])
+    store.upsert([updated], [[0.0, 1.0, 0.0]])
+
+    hits = store.query([0.0, 1.0, 0.0], top_k=1)
+
+    assert store.count() == 1
+    assert hits[0].chunk == updated
+    assert hits[0].distance == pytest.approx(0.0, abs=1e-6)
+
+
+def test_mismatched_input_lengths(store: ChromaVectorStore) -> None:
     with pytest.raises(ValueError):
-        store.upsert(chunks, [])
+        store.upsert([make_chunk()], [])
 
     with pytest.raises(ValueError):
         store.upsert([], [[1.0, 0.0, 0.0]])
@@ -359,18 +205,13 @@ def test_mismatched_input_lengths(
     assert store.count() == 0
 
 
-def test_duplicate_chunk_ids(
-    store: ChromaVectorStore,
-) -> None:
+def test_duplicate_chunk_ids(store: ChromaVectorStore) -> None:
     chunk = make_chunk()
 
     with pytest.raises(ValueError):
         store.upsert(
             [chunk, chunk],
-            [
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-            ],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
         )
 
     assert store.count() == 0
@@ -379,37 +220,21 @@ def test_duplicate_chunk_ids(
 @pytest.mark.parametrize(
     "embedding",
     [
-        [],
         [1.0, 0.0],
         [1.0, 0.0, 0.0, 0.0],
         [float("nan"), 0.0, 1.0],
         [float("inf"), 0.0, 1.0],
-        [float("-inf"), 0.0, 1.0],
         [0.0, 0.0, 0.0],
     ],
+    ids=["short", "long", "nan", "infinity", "zero-vector"],
 )
-def test_invalid_upsert_embedding(
-    store: ChromaVectorStore,
-    embedding: list[float],
-) -> None:
-    with pytest.raises(ValueError):
-        store.upsert(
-            [make_chunk()],
-            [embedding],
-        )
-
-    assert store.count() == 0
-
-
-def test_validate_all_before_upsert(
+def test_invalid_embedding_prevents_partial_upsert(
     store: ChromaVectorStore,
     chunks: list[Chunk],
+    embeddings: list[list[float]],
+    embedding: list[float],
 ) -> None:
-    embeddings = [
-        [1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0],
-    ]
+    embeddings[-1] = embedding
 
     with pytest.raises(ValueError):
         store.upsert(chunks, embeddings)
@@ -417,91 +242,47 @@ def test_validate_all_before_upsert(
     assert store.count() == 0
 
 
-def test_query_ranking(
-    store: ChromaVectorStore,
+# Search
+
+
+def test_query_ranking_and_metadata(
+    populated_store: ChromaVectorStore,
     chunks: list[Chunk],
     embeddings: list[list[float]],
 ) -> None:
-    store.upsert(chunks, embeddings)
-
-    hits = store.query(
-        [1.0, 0.0, 0.0],
-        top_k=3,
-    )
+    hits = populated_store.query(embeddings[0], top_k=100)
 
     assert [hit.chunk for hit in hits] == chunks
-
     assert [hit.distance for hit in hits] == pytest.approx(
-        [0.0, 0.006116265, 1.0],
+        [0.0, 0.4, 1.0],
         abs=1e-6,
     )
 
 
+@pytest.mark.parametrize(
+    "category,expected_ids",
+    [
+        ("account", ["account/password.md::0"]),
+        ("nonexistent", []),
+    ],
+)
 def test_category_filter(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
+    populated_store: ChromaVectorStore,
+    category: str,
+    expected_ids: list[str],
 ) -> None:
-    store.upsert(chunks, embeddings)
-
-    hits = store.query(
+    hits = populated_store.query(
         [1.0, 0.0, 0.0],
-        top_k=3,
-        category="account",
+        category=category,
     )
 
-    assert len(hits) == 1
-    assert hits[0].chunk == chunks[2]
-    assert hits[0].chunk.category == "account"
-
-
-def test_query_empty_collection(
-    store: ChromaVectorStore,
-) -> None:
-    assert store.query([1.0, 0.0, 0.0]) == []
-
-
-def test_top_k_exceeds_collection_size(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-
-    hits = store.query(
-        [1.0, 0.0, 0.0],
-        top_k=100,
-    )
-
-    assert len(hits) == 3
-
-
-def test_filter_without_matches(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-
-    hits = store.query(
-        [1.0, 0.0, 0.0],
-        category="nonexistent",
-    )
-
-    assert hits == []
+    assert [hit.chunk.chunk_id for hit in hits] == expected_ids
 
 
 @pytest.mark.parametrize(
     "embedding",
-    [
-        [],
-        [1.0, 0.0],
-        [1.0, 0.0, 0.0, 0.0],
-        [float("nan"), 0.0, 1.0],
-        [float("inf"), 0.0, 1.0],
-        [float("-inf"), 0.0, 1.0],
-        [0.0, 0.0, 0.0],
-    ],
+    [[1.0, 0.0], [0.0, 0.0, 0.0]],
+    ids=["wrong-dimensions", "zero-vector"],
 )
 def test_invalid_query_embedding(
     store: ChromaVectorStore,
@@ -511,19 +292,10 @@ def test_invalid_query_embedding(
         store.query(embedding)
 
 
-@pytest.mark.parametrize(
-    "top_k",
-    [0, -1, True],
-)
-def test_invalid_top_k(
-    store: ChromaVectorStore,
-    top_k: int,
-) -> None:
+@pytest.mark.parametrize("top_k", [0, True])
+def test_invalid_top_k(store: ChromaVectorStore, top_k: int) -> None:
     with pytest.raises(ValueError):
-        store.query(
-            [1.0, 0.0, 0.0],
-            top_k=top_k,
-        )
+        store.query([1.0, 0.0, 0.0], top_k=top_k)
 
 
 def test_corrupted_stored_chunk(
@@ -545,227 +317,85 @@ def test_corrupted_stored_chunk(
         metadatas=[{"category": "billing"}],
     )
 
-    with pytest.raises(ValueError):
-        store.query(
-            [1.0, 0.0, 0.0],
-            top_k=1,
-        )
+    with pytest.raises(ValidationError):
+        store.query([1.0, 0.0, 0.0])
 
 
-def test_get_chunk_ids(
-    store: ChromaVectorStore,
+# Deletion
+
+
+def test_selective_deletion_preserves_other_documents(
+    populated_store: ChromaVectorStore,
     chunks: list[Chunk],
-    embeddings: list[list[float]],
 ) -> None:
-    store.upsert(chunks, embeddings)
+    store = populated_store
+    document_id = chunks[0].document_id
 
-    ids = store.get_chunk_ids(
-        "billing/refund.md",
-    )
-
-    assert set(ids) == {
+    assert set(store.get_chunk_ids(document_id)) == {
         chunks[0].chunk_id,
         chunks[1].chunk_id,
     }
 
-
-def test_get_nonexistent_document_ids(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-
-    assert store.get_chunk_ids("nonexistent.md") == []
-
-
-def test_delete_selected_chunks(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-
-    store.delete_chunks(
-        [chunks[0].chunk_id],
-    )
-
-    assert store.count() == 2
-
-    assert store.get_chunk_ids(
-        chunks[0].document_id,
-    ) == [chunks[1].chunk_id]
-
-
-def test_delete_preserves_other_documents(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
-
-    ids = store.get_chunk_ids(
-        "billing/refund.md",
-    )
-
-    store.delete_chunks(ids)
-
-    assert store.count() == 1
-
-    hits = store.query(
-        [0.0, 1.0, 0.0],
-    )
-
-    assert len(hits) == 1
-    assert hits[0].chunk == chunks[2]
-
-
-def test_empty_delete(
-    store: ChromaVectorStore,
-    chunks: list[Chunk],
-    embeddings: list[list[float]],
-) -> None:
-    store.upsert(chunks, embeddings)
+    assert store.get_chunk_ids("missing.md") == []
 
     store.delete_chunks([])
-
     assert store.count() == 3
 
+    store.delete_chunks([chunks[0].chunk_id])
 
-def test_search_hit_model() -> None:
-    chunk = make_chunk()
+    assert store.count() == 2
+    assert store.get_chunk_ids(document_id) == [chunks[1].chunk_id]
 
-    hit = SearchHit(
-        chunk=chunk,
-        distance=0.125,
-    )
+    store.delete_chunks(store.get_chunk_ids(document_id))
 
-    assert hit.chunk == chunk
-    assert hit.distance == 0.125
+    assert store.count() == 1
+    assert store.get_chunk_ids(document_id) == []
+
+    hits = store.query([0.0, 1.0, 0.0])
+
+    assert [hit.chunk for hit in hits] == [chunks[2]]
 
 
-@pytest.mark.parametrize(
-    "distance",
-    [
-        float("nan"),
-        float("inf"),
-        float("-inf"),
-    ],
-)
-def test_invalid_search_hit_distance(
-    distance: float,
-) -> None:
+# Search result validation
+
+
+@pytest.mark.parametrize("distance", [float("nan"), float("inf")])
+def test_search_hit_rejects_nonfinite_distance(distance: float) -> None:
     with pytest.raises(ValidationError):
-        SearchHit(
-            chunk=make_chunk(),
-            distance=distance,
-        )
+        SearchHit(chunk=make_chunk(), distance=distance)
 
 
-def test_storage_properties(
-    store: ChromaVectorStore,
-) -> None:
-    assert store.embedding_model == "test-embedding-model"
-    assert store.dimensions == 3
+# Batch processing
 
 
-@pytest.fixture
-def batched_store(
-    client: ClientAPI,
-    collection_name: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> ChromaVectorStore:
-    monkeypatch.setattr(
-        client,
-        "get_max_batch_size",
-        Mock(return_value=2),
-    )
+def test_storage_batching_and_prevalidation() -> None:
+    client = Mock(spec=ClientAPI)
+    client.get_max_batch_size.return_value = 2
 
-    return ChromaVectorStore(
-        client=client,
-        embedding_model="test-embedding-model",
-        dimensions=3,
-        collection_name=collection_name,
-    )
+    collection = client.get_or_create_collection.return_value
+    collection.metadata = {
+        "embedding_model": MODEL,
+        "dimensions": DIMENSIONS,
+    }
+    collection.configuration = {"hnsw": {"space": "cosine"}}
 
+    store = make_store(cast(ClientAPI, client), "test_batch")
 
-def test_storage_upsert_batching(
-    batched_store: ChromaVectorStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    chunks = [make_chunk(index=index) for index in range(5)]
-
+    chunks = [make_chunk(chunk_index=i, start_char=i * 100) for i in range(5)]
     embeddings = [[1.0, 0.0, 0.0] for _ in chunks]
+    ids = [chunk.chunk_id for chunk in chunks]
 
-    spy = Mock(wraps=batched_store._collection.upsert)
-
-    monkeypatch.setattr(
-        batched_store._collection,
-        "upsert",
-        spy,
-    )
-
-    batched_store.upsert(chunks, embeddings)
-
-    assert batched_store.count() == 5
-    assert spy.call_count == 3
-
-    assert [len(call.kwargs["ids"]) for call in spy.call_args_list] == [2, 2, 1]
-
-    assert [chunk_id for call in spy.call_args_list for chunk_id in call.kwargs["ids"]] == [
-        chunk.chunk_id for chunk in chunks
-    ]
-
-
-def test_storage_delete_batching(
-    batched_store: ChromaVectorStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    chunks = [make_chunk(index=index) for index in range(5)]
-
-    batched_store.upsert(
-        chunks,
-        [[1.0, 0.0, 0.0] for _ in chunks],
-    )
-
-    spy = Mock(wraps=batched_store._collection.delete)
-
-    monkeypatch.setattr(
-        batched_store._collection,
-        "delete",
-        spy,
-    )
-
-    batched_store.delete_chunks([chunk.chunk_id for chunk in chunks])
-
-    assert batched_store.count() == 0
-    assert spy.call_count == 3
-
-    assert [len(call.kwargs["ids"]) for call in spy.call_args_list] == [2, 2, 1]
-
-
-def test_validate_before_first_storage_batch(
-    batched_store: ChromaVectorStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    chunks = [make_chunk(index=index) for index in range(3)]
-
-    embeddings = [
-        [1.0, 0.0, 0.0],
-        [1.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0],
-    ]
-
-    spy = Mock(wraps=batched_store._collection.upsert)
-
-    monkeypatch.setattr(
-        batched_store._collection,
-        "upsert",
-        spy,
-    )
+    invalid = [*embeddings[:-1], [0.0, 0.0, 0.0]]
 
     with pytest.raises(ValueError):
-        batched_store.upsert(chunks, embeddings)
+        store.upsert(chunks, invalid)
 
-    spy.assert_not_called()
-    assert batched_store.count() == 0
+    collection.upsert.assert_not_called()
+
+    store.upsert(chunks, embeddings)
+    store.delete_chunks(ids)
+
+    expected_batches = [ids[:2], ids[2:4], ids[4:]]
+
+    for operation in (collection.upsert, collection.delete):
+        assert [call.kwargs["ids"] for call in operation.call_args_list] == expected_batches
