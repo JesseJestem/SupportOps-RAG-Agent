@@ -282,3 +282,39 @@ def test_requests_do_not_share_sources(
     assert_abstention(third)
 
     assert llm.generate.call_count == 2
+
+
+def test_run_preserves_evidence_and_rejected_answer(
+    service: ChatService,
+    retrieval: Mock,
+    llm: Mock,
+    chat_request: ChatRequest,
+) -> None:
+    kept = make_hit(source="a.md", distance=0.1)
+
+    retrieval.retrieve.return_value = [
+        kept,
+        make_hit(source="b.md", distance=0.9),
+    ]
+
+    raw = make_llm_result(answer="Reset your password. [Source 2]")
+    llm.generate.return_value = raw
+
+    run = service.run(chat_request)
+
+    assert run.context.selected_hits == [kept]
+    assert run.llm_result == raw
+    assert run.decision.abstention_reason == "invalid_citations"
+
+
+def test_run_records_no_generation_when_context_is_empty(
+    service: ChatService,
+    retrieval: Mock,
+    chat_request: ChatRequest,
+) -> None:
+    retrieval.retrieve.return_value = []
+
+    run = service.run(chat_request)
+
+    assert run.llm_result is None
+    assert run.decision.abstention_reason == "no_context"
