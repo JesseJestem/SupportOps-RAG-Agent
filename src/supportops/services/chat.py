@@ -1,5 +1,10 @@
+from typing import NamedTuple
+
+from supportops.answers.models import AnswerDecision
 from supportops.answers.validator import AnswerValidator
 from supportops.context.builder import ContextBuilder
+from supportops.context.models import ContextResult
+from supportops.llm.models import LLMResult
 from supportops.llm.provider import LLMProvider
 from supportops.prompts.builder import PromptBuilder
 from supportops.retrieval.relevance import (
@@ -8,6 +13,12 @@ from supportops.retrieval.relevance import (
 )
 from supportops.schemas import ChatRequest, ChatResponse
 from supportops.services.retrieval import RetrievalService
+
+
+class ChatRun(NamedTuple):
+    context: ContextResult
+    decision: AnswerDecision
+    llm_result: LLMResult | None
 
 
 class ChatService:
@@ -30,6 +41,14 @@ class ChatService:
         self._max_distance = max_distance
 
     def generate_answer(self, request: ChatRequest) -> ChatResponse:
+        run = self.run(request)
+
+        return ChatResponse(
+            answer=run.decision.answer,
+            sources=run.decision.sources,
+        )
+
+    def run(self, request: ChatRequest) -> ChatRun:
         hits = self._retrieval_service.retrieve(
             query=request.message,
             top_k=request.top_k,
@@ -45,9 +64,10 @@ class ChatService:
         if not context.selected_hits:
             decision = self._answer_validator.abstain(reason="no_context")
 
-            return ChatResponse(
-                answer=decision.answer,
-                sources=decision.sources,
+            return ChatRun(
+                context=context,
+                decision=decision,
+                llm_result=None,
             )
 
         prompt = self._prompt_builder.build(
@@ -64,7 +84,8 @@ class ChatService:
             context=context,
         )
 
-        return ChatResponse(
-            answer=decision.answer,
-            sources=decision.sources,
+        return ChatRun(
+            context=context,
+            decision=decision,
+            llm_result=result,
         )
